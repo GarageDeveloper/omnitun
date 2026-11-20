@@ -539,6 +539,13 @@ fn tray_menu(app: &AppHandle, state: &State) -> tauri::Result<Menu<tauri::Wry>> 
     menu.append(&MenuItem::with_id(app, "open", "Omnitun…", true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "manage", tr("Manage VPNs…", "Gérer les VPN…"), true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "settings", tr("Settings…", "Réglages…"), true, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(
+        app,
+        "check",
+        tr("Check for Updates…", "Rechercher des mises à jour…"),
+        true,
+        None::<&str>,
+    )?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     let up: Vec<String> = state
         .sessions
@@ -666,6 +673,11 @@ fn main() {
                                 tauri::async_runtime::spawn(async move {
                                     let _ = open_settings(app).await;
                                 });
+                            }
+                            "check" => {
+                                // The window asks and tells the answer.
+                                show(app);
+                                let _ = app.emit_to("main", "check-updates", ());
                             }
                             "quit" => {
                                 let app = app.clone();

@@ -17,6 +17,9 @@ const STRINGS = {
     ok: "OK",
     download: "Download",
     update: (v) => `Version ${v} is available.`,
+    check: "Check for Updates…",
+    checking: "Checking for updates…",
+    "up-to-date": "Omnitun is up to date.",
     reject: "Reject",
     once: "This time",
     pin: "Trust and save",
@@ -47,6 +50,9 @@ const STRINGS = {
     ok: "OK",
     download: "Télécharger",
     update: (v) => `La version ${v} est disponible.`,
+    check: "Rechercher des mises à jour…",
+    checking: "Recherche de mises à jour…",
+    "up-to-date": "Omnitun est à jour.",
     reject: "Refuser",
     once: "Cette fois",
     pin: "Faire confiance et enregistrer",
@@ -264,6 +270,9 @@ async function main() {
   document.getElementById("settings").addEventListener("click", () => invoke("open_settings"));
   document.getElementById("prompt-cancel").addEventListener("click", () => document.getElementById("prompt").close("cancel"));
   document.getElementById("update-open").addEventListener("click", () => invoke("open_releases"));
+  document.getElementById("check").addEventListener("click", checkNow);
+  // The tray menu's Check for Updates… shows this window and asks here.
+  await listen("check-updates", checkNow);
   document.getElementById("version").textContent = `Omnitun ${await invoke("version")}`;
   // Profiles may change in the editor: read them again when shown.
   window.addEventListener("focus", loadProfiles);
@@ -292,8 +301,40 @@ async function main() {
 }
 
 function showUpdate(version) {
-  document.getElementById("update-text").textContent = t("update", version);
+  updateBar(t("update", version), true);
+}
+
+/** A line under the header about updates, with Download when one is out. */
+function updateBar(text, download) {
+  document.getElementById("update-text").textContent = text;
+  document.getElementById("update-open").hidden = !download;
   document.getElementById("update").hidden = false;
+}
+
+/** As the macOS menu's Check for Updates…: WinSparkle's window when it is
+ * installed, otherwise the latest release on GitHub, told here. */
+async function checkNow() {
+  const button = document.getElementById("check");
+  if (button.disabled) return;
+  button.disabled = true;
+  const offered = !document.getElementById("update-open").hidden && !document.getElementById("update").hidden;
+  if (!offered) updateBar(t("checking"), false);
+  try {
+    const checked = await invoke("check_now");
+    if (checked.kind === "newer") showUpdate(checked.version);
+    else if (checked.kind === "up_to_date") {
+      updateBar(t("up-to-date"), false);
+      // Nothing to do about it: the line goes after a while.
+      setTimeout(() => {
+        if (document.getElementById("update-text").textContent === t("up-to-date")) document.getElementById("update").hidden = true;
+      }, 5000);
+    }
+    else if (!offered) document.getElementById("update").hidden = true;
+  } catch (e) {
+    updateBar(String(e), false);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 main();

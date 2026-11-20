@@ -38,6 +38,7 @@ header { display: flex; align-items: center; justify-content: space-between; pad
 h1 { font-size: 18px; font-weight: 600; margin: 0; }
 main { padding: 6px 16px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
 footer { padding: 8px 16px; color: var(--muted); font-size: 12px; }
+footer button.link { font-size: inherit; }
 #banner, #update { margin: 4px 16px; padding: 8px 10px; border-radius: 8px; font-size: 13px; }
 #banner { background: color-mix(in srgb, var(--bad) 15%, transparent); color: var(--text); }
 #update { background: color-mix(in srgb, var(--accent) 15%, transparent); }
