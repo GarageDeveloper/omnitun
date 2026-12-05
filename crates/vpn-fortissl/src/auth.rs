@@ -225,11 +225,133 @@ fn check_reply(client: &Client, resp: &Response) -> anyhow::Result<Reply> {
             FailureKind::AuthFailed,
             format!("authentication failed: wrong credentials{}", portal_error(resp)),
         )),
-        "6" => bail!("authentication failed: unsupported challenge from gateway"),
+        "6" => bail!("authentication failed: unsupported challenge from gateway{}", reply_shape(resp)),
         _ if fields.iter().any(|(k, _)| k == "tokeninfo" || k == "reqid") => Ok(Reply::Challenge(fields)),
         "2" => Ok(Reply::Challenge(fields)),
-        _ => bail!("login failed: no session cookie returned{}", portal_error(resp)),
+        _ => bail!("login failed: no session cookie returned{}{}", portal_error(resp), reply_shape(resp)),
     }
+}
+
+/// Most names, keys and inputs listed in a reply's shape.
+const SHAPE_ITEMS: usize = 20;
+
+/// What a logincheck reply the client does not understand looks like, for
+/// the error and so the diagnostic report: status, content type, then the
+/// `key=value` names or the HTML form's inputs. Never a value: one may be a
+/// session, a request id or the user's name. Only `ret` (a small number)
+/// and the path of `redir` are kept.
+fn reply_shape(resp: &Response) -> String {
+    let text = resp.text();
+    let mut parts = vec![format!("HTTP {}", resp.status)];
+    if let Some(kind) = resp.header("content-type") {
+        parts.push(safe_name(kind.split(';').next().unwrap_or_default()));
+    }
+    let lower = text.to_ascii_lowercase();
+    if text.trim().is_empty() {
+        parts.push("empty body".into());
+    } else if let Some(form) = html_form(&text, &lower) {
+        parts.push(form);
+    } else if lower.contains("<html") || lower.contains("<!doctype") {
+        parts.push(format!("HTML page without a form, {} bytes", resp.body.len()));
+    } else {
+        // Split on every separator a gateway might use, not only the comma
+        // the client expects: which ones appear is part of the answer.
+        let fields: Vec<(String, String)> = text
+            .trim()
+            .split([',', '&', '\n'])
+            .filter_map(|kv| kv.split_once('='))
+            .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+            .collect();
+        if fields.is_empty() {
+            parts.push(format!("{} bytes, no key=value", resp.body.len()));
+        } else {
+            let keys: Vec<String> = fields.iter().take(SHAPE_ITEMS).map(|(k, _)| safe_name(k)).collect();
+            parts.push(format!("keys {}", keys.join(",")));
+            let seps: String = [',', '&', '\n'].into_iter().filter(|c| text.trim().contains(*c)).collect();
+            if !seps.is_empty() {
+                parts.push(format!("separators {}", seps.replace('\n', "\\n")));
+            }
+            let ret = field(&fields, "ret");
+            if !ret.is_empty() && ret.len() <= 3 && ret.bytes().all(|b| b.is_ascii_digit()) {
+                parts.push(format!("ret={ret}"));
+            }
+            let redir = field(&fields, "redir");
+            if !redir.is_empty() {
+                parts.push(format!("redir={}", safe_name(url_path(redir))));
+            }
+        }
+    }
+    format!(" [{}]", parts.join("; "))
+}
+
+/// The first `<form>` of an HTML reply: its action's path and each input's
+/// name and type. `lower` is `text` in ASCII lower case (same offsets).
+fn html_form(text: &str, lower: &str) -> Option<String> {
+    let start = lower.find("<form")?;
+    let end = lower[start..].find("</form").map_or(text.len(), |e| start + e);
+    let tag_end = lower[start..end].find('>').map_or(end, |e| start + e);
+    let action = attribute(&text[start..tag_end], &lower[start..tag_end], "action").unwrap_or_default();
+    let mut inputs = Vec::new();
+    let mut at = start;
+    while let Some(i) = lower[at..end].find("<input") {
+        let open = at + i;
+        let close = lower[open..end].find('>').map_or(end, |e| open + e);
+        let (tag, tag_lower) = (&text[open..close], &lower[open..close]);
+        let name = attribute(tag, tag_lower, "name").unwrap_or("?");
+        let kind = attribute(tag, tag_lower, "type").unwrap_or("text");
+        inputs.push(format!("{}({})", safe_name(name), safe_name(kind)));
+        at = close;
+        if inputs.len() == SHAPE_ITEMS {
+            break;
+        }
+    }
+    Some(format!(
+        "HTML form action={} inputs {}",
+        safe_name(url_path(action)),
+        if inputs.is_empty() { "none".to_owned() } else { inputs.join(",") }
+    ))
+}
+
+/// The path of a URL, without its query: an absolute URL names the
+/// gateway, a query may carry a token.
+fn url_path(url: &str) -> &str {
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    match url.split_once("://") {
+        Some((_, rest)) => rest.find('/').map_or("/", |i| &rest[i..]),
+        None => url,
+    }
+}
+
+/// Value of the attribute `name` in an HTML tag, quoted or not.
+fn attribute<'a>(tag: &'a str, tag_lower: &str, name: &str) -> Option<&'a str> {
+    let mut from = 0;
+    while let Some(i) = tag_lower[from..].find(name) {
+        let pos = from + i;
+        from = pos + name.len();
+        // A whole attribute name: not `data-name=` nor `typename=`.
+        if tag_lower[..pos].chars().next_back().is_some_and(|c| !c.is_ascii_whitespace()) {
+            continue;
+        }
+        let Some(rest) = tag[from..].trim_start().strip_prefix('=') else { continue };
+        let rest = rest.trim_start();
+        return Some(match rest.chars().next() {
+            Some(q @ ('"' | '\'')) => rest[1..].split(q).next().unwrap_or_default(),
+            _ => rest.split(|c: char| c.is_ascii_whitespace()).next().unwrap_or_default(),
+        });
+    }
+    None
+}
+
+/// A name or a path as the gateway sent it, reduced to harmless characters
+/// and a short length.
+fn safe_name(s: &str) -> String {
+    let clean: String = s
+        .trim()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || "_-./".contains(c) { c } else { '?' })
+        .take(40)
+        .collect();
+    if clean.is_empty() { "-".to_owned() } else { clean }
 }
 
 /// Parses the `ret=1,redir=...,reqid=...` body returned by logincheck.
@@ -383,6 +505,52 @@ mod tests {
             let _ = tokio::time::timeout(SAML_READ_TIMEOUT, serve_saml_callback(sock)).await;
             client.await.unwrap();
         }
+    }
+
+    /// Unknown replies are described by their names only, never a value.
+    #[test]
+    fn unknown_reply_shapes() {
+        let c = client();
+        let resp = |status: u16, kind: &str, body: &str| Response {
+            status,
+            headers: vec![("Content-Type".into(), kind.into())],
+            body: body.as_bytes().to_vec(),
+            keep_alive: false,
+        };
+        let err = |r: Response| format!("{:#}", check_reply(&c, &r).unwrap_err());
+
+        let form = r#"<html><body><FORM name="f" ACTION="https://gw.example/remote/logincheck?q=SECRET" method=post>
+            <b>Answer: </b><input type="password" name="credential" value="">
+            <INPUT TYPE=hidden NAME=magic VALUE="SECRET-MAGIC"><input type='hidden' name='username' value='SECRET-USER'/>
+            </form></body></html>"#;
+        let e = err(resp(401, "text/html; charset=utf-8", form));
+        assert!(
+            e.contains(
+                "no session cookie returned [HTTP 401; text/html; HTML form action=/remote/logincheck \
+                 inputs credential(password),magic(hidden),username(hidden)]"
+            ),
+            "{e}"
+        );
+        assert!(!e.contains("SECRET") && !e.contains("gw.example"), "{e}");
+
+        let e = err(resp(200, "text/plain", "ret=1&reqid=SECRET&chal_msg=Code"));
+        assert!(
+            e.contains("[HTTP 200; text/plain; keys ret,reqid,chal_msg; separators &; ret=1]") && !e.contains("SECRET"),
+            "{e}"
+        );
+
+        let e = err(resp(200, "text/plain", "ret=1,redir=/remote/hostcheck_install?token=SECRET\n"));
+        assert!(
+            e.contains("[HTTP 200; text/plain; keys ret,redir; separators ,; ret=1; redir=/remote/hostcheck_install]"),
+            "{e}"
+        );
+        assert!(!e.contains("SECRET"), "{e}");
+
+        let e = err(resp(200, "text/html", "<!DOCTYPE html><html><p>SECRET</p></html>"));
+        assert!(e.contains("HTML page without a form") && !e.contains("SECRET"), "{e}");
+        assert!(err(resp(200, "text/plain", "  ")).contains("empty body"));
+        let e = err(resp(200, "text/plain", "ret=6"));
+        assert!(e.contains("unsupported challenge from gateway [HTTP 200; text/plain; keys ret; ret=6]"), "{e}");
     }
 
     #[test]
