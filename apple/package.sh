@@ -157,6 +157,16 @@ EOP
 fi
 codesign --verify --strict --deep "$app"
 codesign --verify --strict "$helpers/$DAEMON" "$helpers/$ENGINE"
+# launchd then starts only the daemon signed by this team under its
+# identifier: a binary put in its place (an ad hoc one, another team's)
+# is killed at spawn (OS_REASON_CODESIGNING). An ad hoc build has no team
+# to name: its plist goes without.
+if [ -n "${SIGN_ID:-}" ]; then
+  team=$(codesign -dv "$helpers/$DAEMON" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+  [ -n "$team" ] && [ "$team" != "not set" ] || { echo "no Team ID in $DAEMON's signature" >&2; exit 1; }
+  plutil -insert SpawnConstraint -json "{\"team-identifier\":\"$team\",\"signing-identifier\":\"$RDNS.daemon\"}" "$dist/$LABEL.plist"
+  plutil -lint "$dist/$LABEL.plist" >/dev/null
+fi
 
 echo "== Package"
 stage="$dist/stage"
