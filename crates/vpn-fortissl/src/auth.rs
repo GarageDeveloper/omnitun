@@ -44,8 +44,14 @@ pub async fn password_login(
     let mut reply = check_reply(client, &resp)?;
 
     for _ in 0..MAX_CHALLENGES {
-        let Reply::Challenge(fields) = reply else {
-            return Ok(());
+        let fields = match reply {
+            Reply::Success => return Ok(()),
+            Reply::Challenge(fields) => fields,
+            Reply::Form(form) => {
+                let resp = form_round(client, ctx, &realm, &form).await?;
+                reply = check_reply(client, &resp).map_err(otp_refused)?;
+                continue;
+            }
         };
         let token = field(&fields, "tokeninfo");
         let push = token == "ftm_push";
@@ -72,15 +78,49 @@ pub async fn password_login(
             form.push(("code2", ""));
         }
         let resp = client.post_form("/remote/logincheck", &form).await?;
-        reply = check_reply(client, &resp).map_err(|e| match kind_of(&e) {
-            FailureKind::AuthFailed => failure(FailureKind::OtpRejected, "the code or push approval was refused"),
-            _ => e,
-        })?;
+        reply = check_reply(client, &resp).map_err(otp_refused)?;
     }
     match reply {
         Reply::Success => Ok(()),
-        Reply::Challenge(_) => bail!("authentication failed: too many challenges"),
+        Reply::Challenge(_) | Reply::Form(_) => bail!("authentication failed: too many challenges"),
     }
+}
+
+/// Wrong credentials after a code was sent: the code was refused.
+fn otp_refused(e: anyhow::Error) -> anyhow::Error {
+    match kind_of(&e) {
+        FailureKind::AuthFailed => failure(FailureKind::OtpRejected, "the code or push approval was refused"),
+        _ => e,
+    }
+}
+
+/// Answers a challenge sent as an HTML form (a RADIUS challenge: an OTP
+/// server, FortiAuthenticator…): its hidden fields as they came, the code in
+/// its password field, sent to the form's action on the gateway.
+async fn form_round(
+    client: &mut Client,
+    ctx: &SessionContext,
+    realm: &str,
+    form: &HtmlForm,
+) -> anyhow::Result<Response> {
+    let secret = form.inputs.iter().find(|i| i.kind == "password").map(|i| i.name.as_str()).unwrap_or("credential");
+    let message = if form.prompt.is_empty() { "One-time code".to_owned() } else { form.prompt.clone() };
+    // A RADIUS challenge may want a PIN and a code, or letters: sent as typed.
+    let code = ctx.prompter.ask(Prompt::new("otp", PromptKind::Otp, message)).await?;
+
+    let mut fields: Vec<(&str, &str)> = Vec::new();
+    for input in &form.inputs {
+        match input.kind.as_str() {
+            "hidden" if !input.name.is_empty() => fields.push((&input.name, &input.value)),
+            "password" if input.name == secret => fields.push((secret, code.trim())),
+            _ => {}
+        }
+    }
+    // As openfortivpn: the realm, when the form does not carry it.
+    if !realm.is_empty() && !form.inputs.iter().any(|i| i.name == "realm") {
+        fields.push(("realm", realm));
+    }
+    client.post_form(&form.target(), &fields).await
 }
 
 pub async fn saml_login(
@@ -199,7 +239,12 @@ fn saml_id(target: &str) -> Option<String> {
 #[derive(Debug, PartialEq)]
 enum Reply {
     Success,
+    /// `ret=2,reqid=…,tokeninfo=…`: a FortiToken, e-mail or SMS code, or a
+    /// RADIUS challenge the gateway words itself.
     Challenge(Vec<(String, String)>),
+    /// HTTP 401 and an HTML form asking for a code: a RADIUS challenge as
+    /// some gateways send it (as openfortivpn handles it).
+    Form(HtmlForm),
 }
 
 fn check_reply(client: &Client, resp: &Response) -> anyhow::Result<Reply> {
@@ -218,6 +263,11 @@ fn check_reply(client: &Client, resp: &Response) -> anyhow::Result<Reply> {
     }
     if client.session_cookie().is_some() {
         return Ok(Reply::Success);
+    }
+    if resp.status == 401
+        && let Some(form) = parse_form(&text).filter(HtmlForm::asks_for_code)
+    {
+        return Ok(Reply::Form(form));
     }
     let fields = parse_ret_fields(&text);
     match field(&fields, "ret") {
@@ -249,7 +299,7 @@ fn reply_shape(resp: &Response) -> String {
     let lower = text.to_ascii_lowercase();
     if text.trim().is_empty() {
         parts.push("empty body".into());
-    } else if let Some(form) = html_form(&text, &lower) {
+    } else if let Some(form) = html_form(&text) {
         parts.push(form);
     } else if lower.contains("<html") || lower.contains("<!doctype") {
         parts.push(format!("HTML page without a form, {} bytes", resp.body.len()));
@@ -284,32 +334,127 @@ fn reply_shape(resp: &Response) -> String {
     format!(" [{}]", parts.join("; "))
 }
 
-/// The first `<form>` of an HTML reply: its action's path and each input's
-/// name and type. `lower` is `text` in ASCII lower case (same offsets).
-fn html_form(text: &str, lower: &str) -> Option<String> {
+/// The first `<form>` of an HTML reply, described by names only.
+fn html_form(text: &str) -> Option<String> {
+    let form = parse_form(text)?;
+    let inputs: Vec<String> = form
+        .inputs
+        .iter()
+        .take(SHAPE_ITEMS)
+        .map(|i| format!("{}({})", safe_name(if i.name.is_empty() { "?" } else { &i.name }), safe_name(&i.kind)))
+        .collect();
+    Some(format!(
+        "HTML form action={} inputs {}",
+        safe_name(url_path(&form.action)),
+        if inputs.is_empty() { "none".to_owned() } else { inputs.join(",") }
+    ))
+}
+
+/// Most inputs read from a form: a challenge has a handful.
+const FORM_INPUTS: usize = 64;
+
+#[derive(Debug, PartialEq)]
+struct HtmlForm {
+    /// As written in the page, possibly absolute or relative.
+    action: String,
+    inputs: Vec<Input>,
+    /// The page's text before the password field, as the question to ask.
+    prompt: String,
+}
+
+#[derive(Debug, PartialEq)]
+struct Input {
+    name: String,
+    /// In lower case; `text` when the tag says nothing.
+    kind: String,
+    value: String,
+}
+
+impl HtmlForm {
+    /// A form that asks for a code: a password field, and nothing to type
+    /// the user's name into, which a login page would have.
+    fn asks_for_code(&self) -> bool {
+        self.inputs.iter().any(|i| i.kind == "password" && !i.name.is_empty())
+            && !self.inputs.iter().any(|i| matches!(i.kind.as_str(), "text" | "email"))
+    }
+
+    /// Where to send the answer, on the gateway: the action's path only (an
+    /// absolute action cannot send the code elsewhere), `/remote/logincheck`
+    /// when there is none.
+    fn target(&self) -> String {
+        match url_path(self.action.trim()) {
+            "" => "/remote/logincheck".to_owned(),
+            p if p.starts_with('/') => p.to_owned(),
+            p => format!("/remote/{p}"),
+        }
+    }
+}
+
+/// The first `<form>` of an HTML page: its action, its inputs with their
+/// values, and the text before its password field.
+fn parse_form(text: &str) -> Option<HtmlForm> {
+    // ASCII lower case keeps the offsets of `text`.
+    let lower = text.to_ascii_lowercase();
     let start = lower.find("<form")?;
     let end = lower[start..].find("</form").map_or(text.len(), |e| start + e);
     let tag_end = lower[start..end].find('>').map_or(end, |e| start + e);
     let action = attribute(&text[start..tag_end], &lower[start..tag_end], "action").unwrap_or_default();
-    let mut inputs = Vec::new();
-    let mut at = start;
+    let mut form = HtmlForm { action: html_unescape(action), inputs: Vec::new(), prompt: String::new() };
+    let mut at = tag_end;
     while let Some(i) = lower[at..end].find("<input") {
         let open = at + i;
         let close = lower[open..end].find('>').map_or(end, |e| open + e);
         let (tag, tag_lower) = (&text[open..close], &lower[open..close]);
-        let name = attribute(tag, tag_lower, "name").unwrap_or("?");
-        let kind = attribute(tag, tag_lower, "type").unwrap_or("text");
-        inputs.push(format!("{}({})", safe_name(name), safe_name(kind)));
+        let kind = attribute(tag, tag_lower, "type").unwrap_or("text").to_ascii_lowercase();
+        if kind == "password" && form.prompt.is_empty() {
+            form.prompt = visible_text(&text[tag_end..open]);
+        }
+        form.inputs.push(Input {
+            name: html_unescape(attribute(tag, tag_lower, "name").unwrap_or_default()),
+            kind,
+            value: html_unescape(attribute(tag, tag_lower, "value").unwrap_or_default()),
+        });
         at = close;
-        if inputs.len() == SHAPE_ITEMS {
+        if form.inputs.len() == FORM_INPUTS {
             break;
         }
     }
-    Some(format!(
-        "HTML form action={} inputs {}",
-        safe_name(url_path(action)),
-        if inputs.is_empty() { "none".to_owned() } else { inputs.join(",") }
-    ))
+    Some(form)
+}
+
+/// Longest question taken from a page.
+const PROMPT_CHARS: usize = 200;
+
+/// The text of an HTML fragment as a browser shows it, on one line, with no
+/// control character: the last words before a field are its question.
+fn visible_text(html: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(if c.is_control() { ' ' } else { c }),
+            _ => {}
+        }
+    }
+    let text = html_unescape(&out).split_whitespace().collect::<Vec<_>>().join(" ");
+    let skip = text.chars().count().saturating_sub(PROMPT_CHARS);
+    text.chars().skip(skip).collect::<String>().trim().to_owned()
+}
+
+/// The few entities a gateway's page may use in values and text.
+fn html_unescape(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
 }
 
 /// The path of a URL, without its query: an absolute URL names the
@@ -354,10 +499,11 @@ fn safe_name(s: &str) -> String {
     if clean.is_empty() { "-".to_owned() } else { clean }
 }
 
-/// Parses the `ret=1,redir=...,reqid=...` body returned by logincheck.
+/// Parses the `ret=1,redir=...,reqid=...` body returned by logincheck. Some
+/// gateways separate with `&` or line breaks: as openfortivpn, all are.
 fn parse_ret_fields(text: &str) -> Vec<(String, String)> {
     text.trim()
-        .split(',')
+        .split([',', '&', '\r', '\n'])
         .filter_map(|kv| kv.split_once('='))
         .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
         .collect()
@@ -521,21 +667,22 @@ mod tests {
 
         let form = r#"<html><body><FORM name="f" ACTION="https://gw.example/remote/logincheck?q=SECRET" method=post>
             <b>Answer: </b><input type="password" name="credential" value="">
-            <INPUT TYPE=hidden NAME=magic VALUE="SECRET-MAGIC"><input type='hidden' name='username' value='SECRET-USER'/>
+            <INPUT TYPE=hidden NAME=magic VALUE="SECRET-MAGIC"><input type='text' name='username' value='SECRET-USER'/>
             </form></body></html>"#;
+        // A login page (a name to type), not a code to give: not a challenge.
         let e = err(resp(401, "text/html; charset=utf-8", form));
         assert!(
             e.contains(
                 "no session cookie returned [HTTP 401; text/html; HTML form action=/remote/logincheck \
-                 inputs credential(password),magic(hidden),username(hidden)]"
+                 inputs credential(password),magic(hidden),username(text)]"
             ),
             "{e}"
         );
         assert!(!e.contains("SECRET") && !e.contains("gw.example"), "{e}");
 
-        let e = err(resp(200, "text/plain", "ret=1&reqid=SECRET&chal_msg=Code"));
+        let e = err(resp(200, "text/plain", "ret=1&lang=SECRET&chal_msg=Code"));
         assert!(
-            e.contains("[HTTP 200; text/plain; keys ret,reqid,chal_msg; separators &; ret=1]") && !e.contains("SECRET"),
+            e.contains("[HTTP 200; text/plain; keys ret,lang,chal_msg; separators &; ret=1]") && !e.contains("SECRET"),
             "{e}"
         );
 
@@ -551,6 +698,64 @@ mod tests {
         assert!(err(resp(200, "text/plain", "  ")).contains("empty body"));
         let e = err(resp(200, "text/plain", "ret=6"));
         assert!(e.contains("unsupported challenge from gateway [HTTP 200; text/plain; keys ret; ret=6]"), "{e}");
+    }
+
+    /// A RADIUS challenge sent as an HTTP 401 HTML form, as openfortivpn
+    /// answers it.
+    #[test]
+    fn form_challenge() {
+        let c = client();
+        let page = r#"<html><body><FORM name="f" ACTION="https://gw.example/remote/logincheck?x=1" method="post">
+            <p>Please enter the code<br>sent to your phone &amp; press OK:</p>
+            <input type="password" name="credential" value="">
+            <INPUT TYPE=HIDDEN NAME=magic VALUE="1-4c&amp;z"><input type='hidden' name='username' value='bob'>
+            <input type="submit" value="OK"></form></body></html>"#;
+        let resp = |status: u16, body: &str| Response {
+            status,
+            headers: vec![("Content-Type".into(), "text/html".into())],
+            body: body.as_bytes().to_vec(),
+            keep_alive: false,
+        };
+        let Ok(Reply::Form(form)) = check_reply(&c, &resp(401, page)) else { panic!("not a form challenge") };
+        assert_eq!(form.target(), "/remote/logincheck", "the gateway's path, never another host");
+        assert_eq!(form.prompt, "Please enter the code sent to your phone & press OK:");
+        let inputs: Vec<(&str, &str, &str)> =
+            form.inputs.iter().map(|i| (i.name.as_str(), i.kind.as_str(), i.value.as_str())).collect();
+        assert_eq!(
+            inputs,
+            [
+                ("credential", "password", ""),
+                ("magic", "hidden", "1-4c&z"),
+                ("username", "hidden", "bob"),
+                ("", "submit", "OK")
+            ]
+        );
+        assert!(form.asks_for_code());
+
+        // Only an HTTP 401 page is a challenge.
+        assert!(check_reply(&c, &resp(200, page)).is_err());
+        // Where the answer goes.
+        let target = |action: &str| HtmlForm { action: action.into(), inputs: vec![], prompt: String::new() }.target();
+        assert_eq!(target(""), "/remote/logincheck");
+        assert_eq!(target("logincheck"), "/remote/logincheck");
+        assert_eq!(target("/remote/logincheck?a=b"), "/remote/logincheck");
+        assert_eq!(target("https://elsewhere.example"), "/");
+    }
+
+    /// Fields separated by `&` or line breaks are read like commas.
+    #[test]
+    fn token_challenge_with_other_separators() {
+        let c = client();
+        for body in [
+            "ret=2&reqid=12&polid=1-1-3&grp=vpn&magic=1-4c&tokeninfo=ftm_push&chal_msg=Enter code",
+            "ret=2\nreqid=12\npolid=1-1-3\ngrp=vpn\nmagic=1-4c\ntokeninfo=ftm_push\nchal_msg=Enter code\n",
+        ] {
+            let resp = Response { status: 200, headers: vec![], body: body.as_bytes().to_vec(), keep_alive: false };
+            let Ok(Reply::Challenge(f)) = check_reply(&c, &resp) else { panic!("not a challenge: {body:?}") };
+            let got: Vec<&str> =
+                ["ret", "reqid", "polid", "magic", "tokeninfo", "chal_msg"].map(|k| field(&f, k)).into();
+            assert_eq!(got, ["2", "12", "1-1-3", "1-4c", "ftm_push", "Enter code"], "{body:?}");
+        }
     }
 
     #[test]
