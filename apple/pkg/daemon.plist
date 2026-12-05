@@ -16,6 +16,8 @@
     <array>
         <string>@BUNDLE_ID@</string>
     </array>
+    <!-- A signed package adds SpawnConstraint (package.sh): launchd only
+         starts the daemon of the signing team. -->
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
