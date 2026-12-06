@@ -17,12 +17,17 @@ pub struct TunInterface {
 }
 
 /// A tun interface created by the daemon for an engine process: the daemon
-/// configures routes and DNS on `name` and hands the descriptor over.
+/// configures routes and DNS on `name` and hands the descriptor over (on
+/// Windows, relays its packets).
 pub struct TunDevice {
     pub name: String,
+    #[cfg(unix)]
     device: tun_rs::SyncDevice,
+    #[cfg(windows)]
+    device: Arc<AsyncDevice>,
 }
 
+#[cfg(unix)]
 impl TunDevice {
     pub fn fd(&self) -> std::os::fd::RawFd {
         std::os::fd::AsRawFd::as_raw_fd(&self.device)
@@ -30,21 +35,67 @@ impl TunDevice {
 }
 
 /// Creates the interface for a session's settings, without moving packets.
+#[cfg(unix)]
 pub fn create_device(settings: &TunnelSettings) -> anyhow::Result<TunDevice> {
-    let device =
-        DeviceBuilder::new().ipv4(settings.address, 32, Some(settings.address)).mtu(settings.mtu).build_sync()?;
+    let device = builder(settings)?.build_sync()?;
     Ok(TunDevice { name: device.name()?, device })
+}
+
+/// Creates the interface for a session's settings, without moving packets.
+#[cfg(windows)]
+pub fn create_device(settings: &TunnelSettings) -> anyhow::Result<TunDevice> {
+    let device = builder(settings)?.build_async()?;
+    Ok(TunDevice { name: device.name()?, device: Arc::new(device) })
+}
+
+/// The packets of a [`TunDevice`], for the relay to its engine.
+#[cfg(windows)]
+#[derive(Clone)]
+pub struct TunPackets(Arc<AsyncDevice>);
+
+#[cfg(windows)]
+impl TunPackets {
+    /// The next packet sent through the interface.
+    pub async fn recv(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.recv(buf).await
+    }
+
+    /// A packet coming out of the interface.
+    pub async fn send(&self, packet: &[u8]) -> std::io::Result<usize> {
+        self.0.send(packet).await
+    }
+}
+
+#[cfg(windows)]
+impl TunDevice {
+    pub fn packets(&self) -> TunPackets {
+        TunPackets(self.device.clone())
+    }
 }
 
 /// Creates the interface for a session and returns the engine side of the
 /// packet channels. Pumps stop when `cancel` fires or a channel closes.
 pub fn create(settings: &TunnelSettings, cancel: CancellationToken) -> anyhow::Result<(TunInterface, PacketIo)> {
-    let device =
-        DeviceBuilder::new().ipv4(settings.address, 32, Some(settings.address)).mtu(settings.mtu).build_async()?;
+    let device = builder(settings)?.build_async()?;
     bridge(device, settings.mtu, cancel)
 }
 
+/// A point-to-point interface with the tunnel's address. On Windows, a
+/// Wintun adapter: the destination would be a default route's gateway
+/// there, and `wintun.dll` is the one next to this program.
+fn builder(settings: &TunnelSettings) -> anyhow::Result<DeviceBuilder> {
+    let peer = if cfg!(windows) { None } else { Some(settings.address) };
+    let builder = DeviceBuilder::new().ipv4(settings.address, 32, peer).mtu(settings.mtu);
+    #[cfg(windows)]
+    let builder = {
+        let dll = std::env::current_exe()?.with_file_name("wintun.dll");
+        builder.wintun_file(dll.display().to_string()).description(vpn_core::brand::PRODUCT)
+    };
+    Ok(builder)
+}
+
 /// Moves packets for an interface received from the daemon (engine side).
+#[cfg(unix)]
 pub fn attach(
     fd: std::os::fd::OwnedFd,
     mtu: u16,

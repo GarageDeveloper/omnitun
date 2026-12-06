@@ -31,7 +31,25 @@ pub mod legacy {
     pub const DAEMON: &str = "vpnd";
 }
 
-/// Default control socket path.
+/// Directory of the daemon's runtime files: the control socket (not on
+/// Windows) and the route journal. A reboot clears it on macOS and Linux;
+/// on Windows it is `%ProgramData%\Omnitun`, which only SYSTEM and
+/// Administrators can change.
+pub fn runtime_dir() -> String {
+    if cfg!(target_os = "macos") {
+        "/var/run".to_owned()
+    } else if cfg!(windows) {
+        let base = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_owned());
+        format!(r"{base}\{PRODUCT}")
+    } else {
+        "/run".to_owned()
+    }
+}
+
+/// Default control socket path; a named pipe on Windows.
 pub fn default_socket() -> String {
-    if cfg!(target_os = "macos") { format!("/var/run/{DAEMON}.sock") } else { format!("/run/{DAEMON}.sock") }
+    if cfg!(windows) {
+        return format!(r"\\.\pipe\{DAEMON}");
+    }
+    std::path::Path::new(&runtime_dir()).join(format!("{DAEMON}.sock")).display().to_string()
 }

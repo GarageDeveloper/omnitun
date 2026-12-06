@@ -22,7 +22,8 @@ static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(vpn_core:
 #[derive(Parser)]
 #[command(version = VERSION.as_str(), about = "Omnitun command line: connect, disconnect and configure VPNs")]
 struct Cli {
-    /// Profiles file (default: ~/.config/omnitun/profiles.toml).
+    /// Profiles file (default: profiles.toml in ~/.config/omnitun, or
+    /// %APPDATA%\omnitun on Windows).
     #[arg(long, global = true, value_hint = ValueHint::FilePath)]
     config: Option<PathBuf>,
     #[command(subcommand)]
@@ -70,15 +71,17 @@ enum Command {
         #[arg(long)]
         names: bool,
     },
-    /// List the Keychain certificates usable for IPsec authentication (the
-    /// SHA-256 goes in a profile's client_certificate).
+    /// List the certificates usable for authentication: the macOS Keychain's,
+    /// or those of the Windows personal certificate store (the SHA-256 goes
+    /// in a profile's client_certificate).
     Identities,
     /// Import profiles from another VPN client.
     Import {
         #[command(subcommand)]
         source: ImportSource,
     },
-    /// Manage secrets stored in the keychain for a profile.
+    /// Manage secrets stored for a profile (Keychain, Secret Service, or
+    /// Windows Credential Manager).
     Secret {
         #[command(subcommand)]
         action: SecretAction,
@@ -193,10 +196,12 @@ enum ImportSource {
         #[arg(long)]
         write: bool,
     },
-    /// FortiClient's vpn.plist (macOS).
+    /// FortiClient's VPNs: its vpn.plist on macOS (by default
+    /// /Library/Application Support/Fortinet/FortiClient/conf/vpn.plist),
+    /// the registry on Windows unless --from names a vpn.plist.
     Forticlient {
-        #[arg(long, default_value = import::FORTICLIENT_PLIST, value_hint = ValueHint::FilePath)]
-        from: PathBuf,
+        #[arg(long, value_hint = ValueHint::FilePath)]
+        from: Option<PathBuf>,
         /// Append to the profiles file instead of printing.
         #[arg(long)]
         write: bool,
@@ -231,7 +236,9 @@ async fn main() -> anyhow::Result<()> {
     }
     let store = ProfileStore::open(cli.config)?;
     if store.is_legacy() {
-        eprintln!("note: using {}; move it to ~/.config/{}/", store.path().display(), brand::ID);
+        let to = vpn_client::profiles::config_dir()
+            .map_or_else(|| format!("~/.config/{}", brand::ID), |d| d.display().to_string());
+        eprintln!("note: using {}; move it to {to}", store.path().display());
     }
     match cli.command {
         Command::Connect { names, direct, split } => {
@@ -383,18 +390,19 @@ async fn main() -> anyhow::Result<()> {
                 // Its shared keys (tls-auth, tls-crypt) are for the other
                 // users of the VPN, not for everyone on this Mac.
                 // The mode is set before writing: an existing file keeps
-                // its own otherwise.
+                // its own otherwise. Windows: the file inherits the ACL of
+                // its folder.
                 Some(path) => {
                     use std::io::Write;
-                    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-                    std::fs::OpenOptions::new()
-                        .write(true)
-                        .create(true)
-                        .truncate(true)
-                        .mode(0o600)
+                    let mut options = std::fs::OpenOptions::new();
+                    options.write(true).create(true).truncate(true);
+                    #[cfg(unix)]
+                    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+                    options
                         .open(&path)
                         .and_then(|mut f| {
-                            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+                            #[cfg(unix)]
+                            f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
                             f.write_all(text.as_bytes())
                         })
                         .with_context(|| format!("cannot write {}", path.display()))?
@@ -402,7 +410,12 @@ async fn main() -> anyhow::Result<()> {
                 None => print!("{text}"),
             }
         }
+        #[cfg(windows)]
+        Command::Import { source: ImportSource::Forticlient { from: None, write } } => {
+            add_found(&store, import::forticlient_windows()?, write, "FortiClient VPN")?;
+        }
         Command::Import { source: ImportSource::Forticlient { from, write } } => {
+            let from = from.unwrap_or_else(|| import::FORTICLIENT_PLIST.into());
             let imported = import::forticlient(&from)?;
             let existing = store.load()?;
             if imported.is_empty() {
@@ -520,6 +533,14 @@ async fn daemon() -> anyhow::Result<Daemon> {
     Daemon::open(brand::CLI).await
 }
 
+/// "name: message: ", without doubling the colon a gateway's message may
+/// already end with ("Please enter your one-time code:").
+fn prompt_label(name: &str, message: &str) -> String {
+    let message = message.trim_end();
+    let message = message.strip_suffix(':').unwrap_or(message).trim_end();
+    format!("{name}: {message}: ")
+}
+
 /// Prompts and progress of one connection, in the terminal.
 struct Terminal<'a> {
     name: String,
@@ -529,7 +550,7 @@ struct Terminal<'a> {
 #[async_trait::async_trait]
 impl Interaction for Terminal<'_> {
     async fn ask(&self, prompt: &Prompt) -> anyhow::Result<Option<Zeroizing<String>>> {
-        let label = format!("{}: {}: ", self.name, printable(&prompt.message));
+        let label = prompt_label(&self.name, &printable(&prompt.message));
         // Codes too: a server that wants them echoed asks for Text.
         let hidden = matches!(prompt.kind, PromptKind::Secret | PromptKind::Otp);
         tokio::task::spawn_blocking(move || -> anyhow::Result<Option<Zeroizing<String>>> {
@@ -564,8 +585,18 @@ impl Interaction for Terminal<'_> {
     }
 
     fn open_url(&self, url: &str) {
-        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-        if let Err(e) = std::process::Command::new(opener).arg(url).spawn() {
+        // Windows: url.dll takes the URL as is, where `start` would cut it
+        // at its first `&`.
+        let mut opener = if cfg!(target_os = "macos") {
+            std::process::Command::new("open")
+        } else if cfg!(windows) {
+            let mut c = std::process::Command::new("rundll32");
+            c.arg("url.dll,FileProtocolHandler");
+            c
+        } else {
+            std::process::Command::new("xdg-open")
+        };
+        if let Err(e) = opener.arg(url).spawn() {
             eprintln!("cannot open a browser ({e}); open the URL manually");
         }
     }
@@ -801,6 +832,16 @@ fn completion_keys(profiles: &[vpn_core::Profile]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prompt_labels_end_with_one_colon() {
+        assert_eq!(super::prompt_label("vpn", "Password for alice@gw"), "vpn: Password for alice@gw: ");
+        assert_eq!(
+            super::prompt_label("vpn", "Please enter your one-time code:"),
+            "vpn: Please enter your one-time code: "
+        );
+        assert_eq!(super::prompt_label("vpn", "Code :  "), "vpn: Code: ");
+    }
+
     use super::*;
 
     fn profile(name: &str, folder: Option<&str>) -> vpn_core::Profile {

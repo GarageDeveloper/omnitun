@@ -10,8 +10,10 @@ use anyhow::{Context, bail};
 use ipnet::{Ipv4Net, Ipv6Net};
 use vpn_core::TunnelSettings;
 
+#[cfg(unix)]
+use crate::cmd;
 use crate::dynamic::{self, Direction, DynamicRoutes};
-use crate::{cmd, journal};
+use crate::journal;
 
 /// Gateway host routes are shared by sessions talking to the same gateway:
 /// count of sessions, and the uplink the route was added through. Held
@@ -332,16 +334,17 @@ impl AppliedConfig {
         claims.release(address);
     }
 
-    /// Sends the names under `domains` to the session's DNS proxy on
-    /// 127.0.0.1:`port`, and flushes the system's DNS cache so names
-    /// resolved before take the routes too. On Linux the tunnel's resolver
-    /// becomes the proxy, which relays the tunnel's domains to its servers.
-    pub async fn use_proxy(&mut self, port: u16, domains: &[String]) -> anyhow::Result<()> {
+    /// Sends the names under `domains` to the session's DNS proxy at
+    /// `proxy` (a loopback address), and flushes the system's DNS cache so
+    /// names resolved before take the routes too. On Linux the tunnel's
+    /// resolver becomes the proxy, which relays the tunnel's domains to its
+    /// servers.
+    pub async fn use_proxy(&mut self, proxy: SocketAddr, domains: &[String]) -> anyhow::Result<()> {
         if let Some(bad) = domains.iter().find(|d| !vpn_core::valid_domain(d)) {
             bail!("refusing invalid DNS domain {bad:?}");
         }
         self.undo.push(Undo::ProxyDns);
-        set_proxy_dns(&self.session, &self.interface, &self.settings, port, domains).await?;
+        set_proxy_dns(&self.session, &self.interface, &self.settings, proxy, domains).await?;
         flush_dns_cache().await;
         Ok(())
     }
@@ -733,12 +736,14 @@ async fn set_proxy_dns(
     session: &str,
     interface: &str,
     settings: &TunnelSettings,
-    port: u16,
+    proxy: SocketAddr,
     domains: &[String],
 ) -> anyhow::Result<()> {
     let script = format!(
-        "d.init\nd.add ServerAddresses * 127.0.0.1\nd.add ServerPort # {port}\n\
+        "d.init\nd.add ServerAddresses * {}\nd.add ServerPort # {}\n\
          d.add SupplementalMatchDomains * {}\nset {}\n",
+        proxy.ip(),
+        proxy.port(),
         domains.join(" "),
         scutil_key(&format!("{session}-dns-proxy"), "DNS"),
     );
@@ -772,11 +777,11 @@ async fn set_proxy_dns(
     _session: &str,
     interface: &str,
     settings: &TunnelSettings,
-    port: u16,
+    proxy: SocketAddr,
     domains: &[String],
 ) -> anyhow::Result<()> {
     check_domains(settings)?;
-    resolvectl(&["dns".into(), interface.into(), format!("127.0.0.1:{port}")]).await?;
+    resolvectl(&["dns".into(), interface.into(), proxy.to_string()]).await?;
     let dns = &settings.dns;
     let mut routing: Vec<String> = dns.search_domains.clone();
     routing.extend(dns.match_domains.iter().chain(domains).map(|d| format!("~{d}")));
@@ -827,6 +832,8 @@ pub async fn current_resolvers(ignore: &[String]) -> anyhow::Result<Vec<SocketAd
     };
     #[cfg(target_os = "linux")]
     let servers = link_resolvers_linux(&cmd::run("resolvectl", &["dns"]).await?, ignore);
+    #[cfg(windows)]
+    let servers = windows::current_resolvers(ignore).await?;
     if servers.is_empty() {
         bail!("no DNS server in use");
     }
@@ -895,7 +902,7 @@ fn link_resolvers_linux(text: &str, ignore: &[String]) -> Vec<SocketAddr> {
 
 /// The session's domains the DNS proxy does not resolve: not under one of
 /// `taken`.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn not_taken<'a>(domains: &'a [String], taken: &[String]) -> Vec<&'a String> {
     domains.iter().filter(|d| !taken.iter().any(|t| vpn_core::destination::is_under(d, t))).collect()
 }
@@ -952,6 +959,11 @@ async fn cleanup_stale_dns() {
 
 #[cfg(target_os = "linux")]
 async fn cleanup_stale_dns() {}
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::*;
 
 #[cfg(test)]
 mod tests {

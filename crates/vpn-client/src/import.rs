@@ -9,15 +9,19 @@ use std::path::Path;
 use anyhow::Context;
 use plist::{Dictionary, Value};
 
+#[cfg(windows)]
+mod forticlient_windows;
 mod macos;
 mod openvpn_connect;
 mod ovpn;
 mod viscosity;
 mod wireguard;
+#[cfg(windows)]
+pub use forticlient_windows::forticlient_windows;
 pub use macos::{MACOS_NETWORK_PREFERENCES, macos_vpns};
-pub use openvpn_connect::{OPENVPN_CONNECT_DIR, openvpn_connect};
+pub use openvpn_connect::{OPENVPN_CONNECT_DIR, openvpn_connect, openvpn_connect_dir};
 pub use ovpn::{MAX_SIZE as OPENVPN_MAX_SIZE, openvpn};
-pub use viscosity::{VISCOSITY_LIBRARY, viscosity};
+pub use viscosity::{VISCOSITY_LIBRARY, viscosity, viscosity_library};
 pub use wireguard::{WireGuardImport, is_wireguard, new_private_key, public_key, wireguard};
 
 /// One connection found by an importer that reads another client's
@@ -97,13 +101,14 @@ fn ssl(p: &Dictionary, display: &str, name: String) -> Imported {
     if int(p, "PromptForCertificate") == Some(1) {
         writeln!(
             t,
-            "# client certificate required by FortiClient: a Keychain certificate\n\
+            "# client certificate required by FortiClient: a {} certificate\n\
              # client_certificate = \"<sha256>\" ({} identities), or PEM files\n\
              # client_cert = \"…\"\n# client_key = \"…\"",
+            crate::keychain::NAME,
             vpn_core::brand::CLI
         )
         .unwrap();
-        notes.push("client certificate: choose it in the editor (Keychain)".into());
+        notes.push(format!("client certificate: choose it in the editor ({})", crate::keychain::NAME));
     }
     writeln!(
         t,
@@ -143,7 +148,10 @@ fn ipsec(p: &Dictionary, display: &str, name: String) -> Imported {
     }
     let needs_psk = int(p, "AuthMethod").unwrap_or(0) == 0;
     if !needs_psk && version == 2 {
-        notes.push("certificate authentication: choose the client certificate in the editor (Keychain)".into());
+        notes.push(format!(
+            "certificate authentication: choose the client certificate in the editor ({})",
+            crate::keychain::NAME
+        ));
     } else if !needs_psk {
         notes.push("certificate authentication with IKEv1: not supported".into());
     }

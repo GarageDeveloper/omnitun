@@ -1,5 +1,5 @@
-//! The service's log (`/var/log/omnitund.log` and the files its rotation
-//! keeps), taken apart: local time, session, importance; runs of similar
+//! The service's log (`/var/log/omnitund.log`, on Windows in
+//! `%ProgramData%\Omnitun`, and the files its rotation keeps), taken apart: local time, session, importance; runs of similar
 //! lines condensed. Read by `omnitunctl log` and the diagnostic report.
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,7 +23,11 @@ pub struct Line {
 }
 
 pub fn path() -> String {
-    format!("/var/log/{}.log", brand::DAEMON)
+    if cfg!(windows) {
+        format!(r"{}\{}.log", brand::runtime_dir(), brand::DAEMON)
+    } else {
+        format!("/var/log/{}.log", brand::DAEMON)
+    }
 }
 
 /// The text of the current log file, with an error that says who may
@@ -238,9 +242,13 @@ fn unix_time(stamp: &str) -> Option<u64> {
 pub fn local_time(at: u64) -> String {
     let t = at as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: both pointers are valid for the call; localtime_r is the
-    // thread-safe variant.
-    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+    // SAFETY: both pointers are valid for the call; localtime_r and
+    // localtime_s are the thread-safe variants.
+    #[cfg(unix)]
+    let ok = !unsafe { libc::localtime_r(&t, &mut tm) }.is_null();
+    #[cfg(windows)]
+    let ok = unsafe { libc::localtime_s(&mut tm, &t) } == 0;
+    if !ok {
         return at.to_string();
     }
     format!(
