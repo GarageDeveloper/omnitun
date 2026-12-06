@@ -101,3 +101,6 @@ dialog menu { display: flex; justify-content: flex-end; gap: 8px; padding: 0; ma
 button.gear { border: none; background: none; padding: 2px 4px; color: var(--muted); font-size: 15px; }
 button.gear:hover { color: var(--accent); }
 .links { display: flex; gap: 14px; }
+dialog label.remember { display: flex; align-items: center; gap: 6px; margin: 10px 0 0; white-space: normal; }
+dialog label.remember input { width: auto; margin: 0; }
+dialog .hint { color: var(--muted); font-size: 12px; margin: 8px 0 0; }

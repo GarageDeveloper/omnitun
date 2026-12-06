@@ -40,6 +40,8 @@ const STRINGS = {
     refused: (u) => `Refused to open ${u}: not the profile's server.`,
     pinned: "Certificate saved in the profile.",
     "folder-up": (n) => (n === 1 ? "1 up" : `${n} up`),
+    remember: "Save in the Credential Manager",
+    "key-saved": "The key is saved in the Credential Manager once accepted.",
   },
   fr: {
     edit: "Gérer les VPN",
@@ -74,6 +76,8 @@ const STRINGS = {
     refused: (u) => `Ouverture de ${u} refusée : ce n'est pas le serveur du profil.`,
     pinned: "Certificat enregistré dans le profil.",
     "folder-up": (n) => (n === 1 ? "1 connecté" : `${n} connectés`),
+    remember: "Enregistrer dans le Gestionnaire d'identification",
+    "key-saved": "La clé est enregistrée dans le Gestionnaire d'identification une fois acceptée.",
   },
 };
 let T = STRINGS.en;
@@ -265,11 +269,15 @@ function askPrompt(p) {
     input.inputMode = p.digits ? "numeric" : "text";
     input.hidden = p.kind === "confirm";
     input.value = "";
+    const remember = document.getElementById("prompt-remember");
+    document.getElementById("prompt-remember-row").hidden = p.keep !== "choice";
+    document.getElementById("prompt-key-hint").hidden = p.keep !== "key";
+    remember.checked = true;
     dialog.onclose = async () => {
       const ok = dialog.returnValue === "ok";
       const value = ok ? (p.kind === "confirm" ? "yes" : input.value) : null;
       input.value = "";
-      await invoke("answer", { id: p.id, value });
+      await invoke("answer", { id: p.id, value, remember: p.keep === "key" || (p.keep === "choice" && remember.checked) });
       resolve();
     };
     dialog.returnValue = "cancel";

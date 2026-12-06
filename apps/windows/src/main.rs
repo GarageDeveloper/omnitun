@@ -38,7 +38,9 @@ const LATEST: &str = "https://api.github.com/repos/GarageDeveloper/omnitun/relea
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 
 enum Answer {
-    Text(Option<String>),
+    /// The value (`None`: cancelled), and whether to keep it once the
+    /// connection is up.
+    Text(Option<String>, bool),
     Trust(Trust),
 }
 
@@ -75,6 +77,9 @@ struct PromptView {
     message: String,
     digits: u8,
     push: bool,
+    /// For a secret: "key" (a pre-shared key, always kept once accepted),
+    /// "choice" (the user may keep it), or "never" (asked each time).
+    keep: &'static str,
 }
 
 #[derive(Serialize, Clone)]
@@ -92,16 +97,61 @@ struct NoticeView {
     text: String,
 }
 
+/// The secrets the Credential Manager keeps, whatever key the engine asks.
+const KEPT_SECRETS: [&str; 3] = ["password", "psk", "private_key"];
+
 /// The user's side of one connection: the window.
 struct Window {
     app: AppHandle,
     state: Shared,
     profile: Mutex<String>,
+    /// The id of the profile connecting (a chain goes through several).
+    current: Mutex<String>,
+    /// Secrets to keep once the connection is up, as (profile id, key,
+    /// value): a typo is never stored.
+    remembered: Mutex<Vec<(String, String, Zeroizing<String>)>>,
 }
 
 impl Window {
     fn profile(&self) -> String {
         self.profile.lock().unwrap().clone()
+    }
+
+    /// How the window offers to keep the answer to `prompt`.
+    fn keep(&self, prompt: &Prompt) -> &'static str {
+        if prompt.kind != PromptKind::Secret || !KEPT_SECRETS.contains(&prompt.key.as_str()) {
+            return "never";
+        }
+        if prompt.key == "psk" {
+            return "key";
+        }
+        let current = self.current.lock().unwrap().clone();
+        match store().and_then(|s| s.find(&current).map_err(|e| format!("{e:#}"))) {
+            Ok(profile) if profile.save_password => "choice",
+            _ => "never",
+        }
+    }
+
+    /// Keeps the secrets typed for this connection, now that it is up.
+    fn save_remembered(&self) {
+        let remembered = std::mem::take(&mut *self.remembered.lock().unwrap());
+        if remembered.is_empty() {
+            return;
+        }
+        let Ok(store) = store() else { return };
+        for (id, key, value) in remembered {
+            let saved = store.find(&id).and_then(|p| vpn_client::secrets::set(&p, &key, &value));
+            if let Err(e) = saved {
+                let text = format!(
+                    "{}: {e:#}",
+                    tr(
+                        "Cannot save to the Credential Manager",
+                        "Enregistrement impossible dans le Gestionnaire d'identification"
+                    )
+                );
+                let _ = self.app.emit("error", text);
+            }
+        }
     }
 
     /// Waits for the window's answer to question `id`, showing it.
@@ -124,10 +174,21 @@ impl Interaction for Window {
             message: vpn_client::printable(&prompt.message),
             digits: prompt.digits,
             push: prompt.push,
+            keep: self.keep(prompt),
         };
+        let keep = view.keep;
         self.app.emit("prompt", view)?;
         Ok(match self.wait(id).await {
-            Some(Answer::Text(value)) => value.map(Zeroizing::new),
+            Some(Answer::Text(value, remember)) => {
+                if let Some(value) = &value
+                    && !value.is_empty()
+                    && (keep == "key" || (keep == "choice" && remember))
+                {
+                    let current = self.current.lock().unwrap().clone();
+                    self.remembered.lock().unwrap().push((current, prompt.key.clone(), Zeroizing::new(value.clone())));
+                }
+                value.map(Zeroizing::new)
+            }
             _ => None,
         })
     }
@@ -157,8 +218,9 @@ impl Interaction for Window {
             Notice::LoginStarted(url) => ("login", url),
             Notice::UrlRefused(url) => ("refused", url),
             Notice::CertificatePinned => ("pinned", String::new()),
-            Notice::Connecting { name, .. } => {
+            Notice::Connecting { id, name } => {
                 *self.profile.lock().unwrap() = name.clone();
+                *self.current.lock().unwrap() = id;
                 ("connecting", name)
             }
         };
@@ -221,7 +283,13 @@ async fn connect(
     let store = store()?;
     let profile = store.find(&id).map_err(|e| format!("{e:#}"))?;
     let name = profile.name.clone();
-    let window = Window { app: app.clone(), state: state.inner().clone(), profile: Mutex::new(name.clone()) };
+    let window = Window {
+        app: app.clone(),
+        state: state.inner().clone(),
+        profile: Mutex::new(name.clone()),
+        current: Mutex::new(id.clone()),
+        remembered: Mutex::default(),
+    };
     let connected = vpn_client::connect_with(
         profile,
         &store,
@@ -231,6 +299,7 @@ async fn connect(
     )
     .await
     .map_err(|e| format!("{e:#}"))?;
+    window.save_remembered();
     if connected.signs() {
         // The key stays here: this process signs while the session needs it.
         let task = tokio::spawn(connected.signing());
@@ -251,11 +320,12 @@ async fn disconnect(state: tauri::State<'_, Shared>, id: String) -> Result<(), S
     Ok(())
 }
 
-/// The answer to question `id`; `None` cancels.
+/// The answer to question `id`; `None` cancels. `remember`: keep the
+/// secret once the connection is up.
 #[tauri::command]
-fn answer(state: tauri::State<'_, Shared>, id: u64, value: Option<String>) {
+fn answer(state: tauri::State<'_, Shared>, id: u64, value: Option<String>, remember: Option<bool>) {
     if let Some(waiting) = state.pending.lock().unwrap().remove(&id) {
-        let _ = waiting.send(Answer::Text(value));
+        let _ = waiting.send(Answer::Text(value, remember.unwrap_or(false)));
     }
 }
 
