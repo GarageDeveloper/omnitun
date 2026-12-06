@@ -296,8 +296,11 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, mode: TunnelMode, lo
             let user = form.get("username").cloned().unwrap_or_default();
             if form.get("magic").map(String::as_str) == Some(FORM_MAGIC) {
                 // Answer to the HTML form challenge: its hidden fields as
-                // sent, the code in its password field, nothing else.
+                // sent, the code in its password field, nothing else. The
+                // form has the shape a gateway sent in #58.
                 assert_eq!(user, "formuser");
+                assert_eq!(form.get("reqid").map(String::as_str), Some("4242"));
+                assert_eq!(form.get("grpid").map(String::as_str), Some("0,7,1"));
                 assert!(!form.contains_key("ajax") && !form.contains_key("code"), "{form:?}");
                 let code = form.get("credential").cloned().unwrap_or_default();
                 push(format!("form code={code}"));
@@ -358,8 +361,9 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, mode: TunnelMode, lo
                     // try_otp_auth).
                     let body = format!(
                         r#"<html><body><form action="/remote/logincheck" method="post">
+<input type="hidden" name="magic" value="{FORM_MAGIC}"><input type="hidden" name="username" value="formuser">
+<input type="hidden" name="reqid" value="4242"><input type="hidden" name="grpid" value="0,7,1">
 <b>Please enter your one-time code:</b><input type="password" name="credential" value="">
-<input type="hidden" name="username" value="formuser"><input type="hidden" name="magic" value="{FORM_MAGIC}">
 <input type="submit" value="Login"></form></body></html>"#
                     );
                     respond(&mut s, "401 Authorization Required", &[], &body).await
