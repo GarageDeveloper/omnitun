@@ -1524,15 +1524,16 @@ function notedList(title, entries, kind, key, onSet = null) {
   const errors = new Map();
   const check = (i, value, mark) => {
     const text = value.trim();
-    if (!text) { mark.hidden = true; return; }
+    // Hidden but in its cell: a removed cell would shift every row after.
+    if (!text) { mark.style.visibility = "hidden"; return; }
     call("entry_error", { kind, value: text }).then((err) => {
-      mark.hidden = !err;
+      mark.style.visibility = err ? "visible" : "hidden";
       mark.title = err ?? "";
       errors.set(i, err);
     });
   };
   const grid = el("div", { class: "list-grid" }, entries.map((entry, i) => {
-    const mark = el("span", { class: "bad-mark", hidden: true }, "⚠");
+    const mark = el("span", { class: "bad-mark", style: "visibility: hidden" }, "⚠");
     const value = el("input", {
       type: "text", class: "mono", "data-key": `${key}-v-${i}`, placeholder: PLACEHOLDERS[kind], value: entry.value, spellcheck: "false",
       oninput: () => { entry.value = value.value; check(i, value.value, mark); edited(); },
