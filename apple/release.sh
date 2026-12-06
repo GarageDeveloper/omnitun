@@ -9,6 +9,14 @@
 #   apple/release.sh --publish       also creates the GitHub Release vVERSION
 #                                    in $REPO (default GarageDeveloper/omnitun)
 #                                    with the package and appcast.xml
+#   apple/release.sh --publish --prerelease
+#                                    the same as a pre-release: listed on the
+#                                    Releases page, never the latest, so the
+#                                    apps' updates (which read the latest
+#                                    Release's appcast) do not offer it. Once
+#                                    validated, make it the release everyone
+#                                    gets, without rebuilding:
+#                                    gh release edit vVERSION --prerelease=false --latest
 #
 # Publishing tags the commit built (annotated, signed when git has a signing
 # key) and pushes the tag to $REMOTE (default origin) first: the Release and
@@ -25,7 +33,18 @@ set -eu
 cd "$(dirname "$0")/.."
 if [ -f apple/signing.env ]; then . apple/signing.env; fi
 publish=no
-[ "${1:-}" = "--publish" ] && publish=yes
+prerelease=no
+for arg in "$@"; do
+  case "$arg" in
+  --publish) publish=yes ;;
+  --prerelease) prerelease=yes ;;
+  *) echo "unknown option $arg" >&2; exit 2 ;;
+  esac
+done
+if [ "$prerelease" = yes ] && [ "$publish" = no ]; then
+  echo "--prerelease goes with --publish" >&2
+  exit 2
+fi
 REPO=${REPO:-GarageDeveloper/omnitun}
 export REPO
 REMOTE=${REMOTE:-origin}
@@ -127,6 +146,9 @@ if [ "$publish" = yes ]; then
   fi
   [ "$(git rev-parse "$tag^{commit}")" = "$(git rev-parse HEAD)" ] || { echo "tag $tag is not HEAD" >&2; exit 1; }
   git push "$REMOTE" "refs/tags/$tag"
+  if [ "$prerelease" = yes ]; then
+    set -- "$@" --prerelease --latest=false
+  fi
   gh release create "$tag" --verify-tag --repo "$REPO" --title "$PRODUCT $VERSION ($commit)" "$@" \
     "$out/$PRODUCT-$VERSION.pkg" "$out/appcast.xml"
   echo "published: https://github.com/$REPO/releases/tag/$tag"
