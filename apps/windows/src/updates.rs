@@ -48,6 +48,20 @@ pub fn set_automatic(on: bool) {
     }
 }
 
+/// Whether the latest release has a Windows feed: `Some(false)` when GitHub
+/// answers it has none (a release made for macOS only), `None` when it
+/// could not tell (offline, GitHub down), where WinSparkle says so itself.
+pub async fn feed_published() -> Option<bool> {
+    tokio::task::spawn_blocking(|| match ureq::head(FEED).header("User-Agent", "omnitun-app").call() {
+        Ok(_) => Some(true),
+        Err(ureq::Error::StatusCode(404)) => Some(false),
+        Err(_) => None,
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// Looks for an update now, in WinSparkle's window; false without it.
 pub fn check_with_ui() -> bool {
     let Some(Some(sparkle)) = SPARKLE.get() else { return false };

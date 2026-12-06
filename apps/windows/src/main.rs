@@ -411,9 +411,12 @@ enum Checked {
 }
 
 /// Looks for a newer release now: in WinSparkle's window, or on GitHub.
+/// A latest release without a Windows feed (made for macOS only) has
+/// nothing for WinSparkle, which would report it as an error: the window
+/// answers from GitHub instead.
 #[tauri::command]
 async fn check_now(app: AppHandle, state: tauri::State<'_, Shared>) -> Result<Checked, String> {
-    if updates::check_with_ui() {
+    if updates::feed_published().await != Some(false) && updates::check_with_ui() {
         return Ok(Checked::Shown);
     }
     let latest = latest_release().await.map_err(|e| format!("{e:#}"))?;
