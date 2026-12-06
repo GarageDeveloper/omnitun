@@ -17,7 +17,7 @@ use anyhow::Context;
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use vpn_core::User;
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    ERROR_ACCESS_DENIED, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE,
     INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
@@ -27,7 +27,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    PIPE_UNLIMITED_INSTANCES,
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
 
@@ -138,8 +139,21 @@ impl Drop for HandoffListener {
     }
 }
 
-/// Waits for a client on `pipe`, or for `closed`.
+/// Waits for a client on `pipe`, or for `closed`. A client that came and
+/// went before the wait (`ERROR_NO_DATA`) frees the instance for the next.
 fn connect(pipe: OwnedHandle, closed: &OwnedHandle) -> io::Result<OwnedHandle> {
+    loop {
+        match wait_client(&pipe, closed) {
+            Err(e) if e.raw_os_error().map(|e| e as u32) == Some(ERROR_NO_DATA) => {
+                // SAFETY: a pipe instance this function owns.
+                unsafe { DisconnectNamedPipe(pipe.as_raw_handle() as HANDLE) };
+            }
+            result => return result.map(|()| pipe),
+        }
+    }
+}
+
+fn wait_client(pipe: &OwnedHandle, closed: &OwnedHandle) -> io::Result<()> {
     let handle = pipe.as_raw_handle() as HANDLE;
     // SAFETY: an unnamed manual-reset event, owned below.
     let event = unsafe { CreateEventW(null(), 1, 0, null()) };
@@ -153,11 +167,11 @@ fn connect(pipe: OwnedHandle, closed: &OwnedHandle) -> io::Result<OwnedHandle> {
     // (completed, or cancelled and waited for).
     unsafe {
         if ConnectNamedPipe(handle, &mut overlapped) != 0 {
-            return Ok(pipe);
+            return Ok(());
         }
         let error = io::Error::last_os_error();
         match error.raw_os_error().map(|e| e as u32) {
-            Some(ERROR_PIPE_CONNECTED) => return Ok(pipe),
+            Some(ERROR_PIPE_CONNECTED) => return Ok(()),
             Some(ERROR_IO_PENDING) => {}
             _ => return Err(error),
         }
@@ -171,7 +185,7 @@ fn connect(pipe: OwnedHandle, closed: &OwnedHandle) -> io::Result<OwnedHandle> {
             return Err(io::Error::last_os_error());
         }
     }
-    Ok(pipe)
+    Ok(())
 }
 
 fn instance(name: &str, descriptor: &Descriptor, first: bool) -> io::Result<OwnedHandle> {
@@ -240,6 +254,10 @@ mod tests {
             async move {
                 let mut stream = crate::connect(&name).await.unwrap();
                 stream.write.write_all(b"answer").await.unwrap();
+                // Open until the server answers.
+                let mut ok = [0; 2];
+                stream.read.read_exact(&mut ok).await.unwrap();
+                assert_eq!(&ok, b"ok");
             }
         });
         let (pipe, user) = listener.accept().await.unwrap();
@@ -248,6 +266,7 @@ mod tests {
         let mut buf = [0; 6];
         server.read_exact(&mut buf).await.unwrap();
         assert_eq!(&buf, b"answer");
+        server.write_all(b"ok").await.unwrap();
         client.await.unwrap();
     }
 
