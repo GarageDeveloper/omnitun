@@ -30,6 +30,8 @@ const T: Duration = Duration::from_secs(15);
 const COOKIE: &str = "s3ss10n";
 const PASSWORD: &str = "secret";
 const PIN: &str = "123456";
+/// The hidden `magic` of the HTML form challenge, which marks its answer.
+const FORM_MAGIC: &str = "f0rm-m4g1c";
 const SAML_ID: &str = "saml-session-42";
 
 // Addresses handed out by the fake gateway.
@@ -292,6 +294,29 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, mode: TunnelMode, lo
             assert_eq!(req.header("content-type"), Some("application/x-www-form-urlencoded"));
             let form = req.form();
             let user = form.get("username").cloned().unwrap_or_default();
+            if form.get("magic").map(String::as_str) == Some(FORM_MAGIC) {
+                // Answer to the HTML form challenge: its hidden fields as
+                // sent, the code in its password field, nothing else. The
+                // form has the shape a gateway sent in #58.
+                assert_eq!(user, "formuser");
+                assert_eq!(form.get("reqid").map(String::as_str), Some("4242"));
+                assert_eq!(form.get("grpid").map(String::as_str), Some("0,7,1"));
+                assert!(!form.contains_key("ajax") && !form.contains_key("code"), "{form:?}");
+                let code = form.get("credential").cloned().unwrap_or_default();
+                push(format!("form code={code}"));
+                if code == PIN {
+                    respond(&mut s, "200 OK", &[&session_cookie], "ret=1,redir=/remote/index\n").await;
+                } else {
+                    respond(
+                        &mut s,
+                        "401 Unauthorized",
+                        &[],
+                        "ret=0,redir=/remote/login?&err=sslvpn_login_auth_failed\n",
+                    )
+                    .await;
+                }
+                return;
+            }
             if let Some(code) = form.get("code") {
                 // Second round of a FortiToken challenge.
                 assert_eq!(form.get("reqid").map(String::as_str), Some("9876"));
@@ -326,6 +351,22 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, mode: TunnelMode, lo
                         "ret=2,reqid=9876,polid=1-1-3,grp=vpn,portal=full,peer=,magic=1-4c,tokeninfo={token},chal_msg=Enter FortiToken code"
                     );
                     respond(&mut s, "200 OK", &["Set-Cookie: SVPNCOOKIE=; path=/"], &body).await
+                }
+                (true, "ampuser") => {
+                    let body = "ret=2&reqid=9876&polid=1-1-3&grp=vpn&portal=full&peer=&magic=1-4c&tokeninfo=ftm&chal_msg=Enter FortiToken code";
+                    respond(&mut s, "200 OK", &[], body).await
+                }
+                (true, "formuser") => {
+                    // A RADIUS challenge as an HTML page (see openfortivpn's
+                    // try_otp_auth).
+                    let body = format!(
+                        r#"<html><body><form action="/remote/logincheck" method="post">
+<input type="hidden" name="magic" value="{FORM_MAGIC}"><input type="hidden" name="username" value="formuser">
+<input type="hidden" name="reqid" value="4242"><input type="hidden" name="grpid" value="0,7,1">
+<b>Please enter your one-time code:</b><input type="password" name="credential" value="">
+<input type="submit" value="Login"></form></body></html>"#
+                    );
+                    respond(&mut s, "401 Authorization Required", &[], &body).await
                 }
                 (true, _) => respond(&mut s, "200 OK", &[&session_cookie], "ret=1,redir=/remote/index\n").await,
             }
@@ -700,6 +741,51 @@ async fn radius_challenge_is_free_text() {
     assert_eq!((asked[1].kind, asked[1].digits), (PromptKind::Otp, 0));
     engine.disconnect().await.unwrap();
     gw.wait_for("GET /remote/logout").await;
+}
+
+/// A token challenge whose fields are separated by `&`.
+#[tokio::test]
+async fn token_challenge_separated_by_ampersands() {
+    let gw = Gateway::start(TunnelMode::Ppp).await;
+    let prompts = script(&[("password", PASSWORD), ("otp", PIN)]);
+    let ctx = context(prompts.clone());
+    let mut engine = FortiSslEngine::new(gw.profile(Some("ampuser")));
+
+    connect(&mut engine, &ctx).await.unwrap();
+    let asked = prompts.asked.lock().unwrap().clone();
+    assert_eq!((asked[1].message.as_str(), asked[1].digits), ("Enter FortiToken code", 6));
+    assert!(gw.log().contains(&format!("code={PIN}")));
+    engine.disconnect().await.unwrap();
+    gw.wait_for("GET /remote/logout").await;
+}
+
+/// A RADIUS challenge sent as an HTML form in an HTTP 401 (issue #58).
+#[tokio::test]
+async fn html_form_challenge() {
+    let gw = Gateway::start(TunnelMode::Ppp).await;
+    let prompts = script(&[("password", PASSWORD), ("otp", PIN)]);
+    let ctx = context(prompts.clone());
+    let mut engine = FortiSslEngine::new(gw.profile(Some("formuser")));
+
+    let settings = connect(&mut engine, &ctx).await.unwrap();
+    assert_settings(&settings, &gw);
+    let asked = prompts.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 2);
+    assert_eq!((asked[1].key.as_str(), asked[1].kind, asked[1].digits), ("otp", PromptKind::Otp, 0));
+    assert_eq!(asked[1].message, "Please enter your one-time code:");
+    assert!(gw.log().contains(&format!("form code={PIN}")));
+    engine.disconnect().await.unwrap();
+    gw.wait_for("GET /remote/logout").await;
+}
+
+#[tokio::test]
+async fn wrong_code_in_html_form_is_reported() {
+    let gw = Gateway::start(TunnelMode::Ppp).await;
+    let ctx = context(script(&[("password", PASSWORD), ("otp", "000000")]));
+    let mut engine = FortiSslEngine::new(gw.profile(Some("formuser")));
+    let err = connect(&mut engine, &ctx).await.unwrap_err();
+    assert_eq!(kind_of(&err), FailureKind::OtpRejected, "{err:#}");
+    assert!(gw.log().contains(&"form code=000000".to_owned()));
 }
 
 #[tokio::test]
