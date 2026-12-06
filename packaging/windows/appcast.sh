@@ -38,7 +38,7 @@ while :; do
     echo "release $tag in $REPO lacks$missing" >&2
     exit 1
   fi
-  echo "waiting for$missing on release $tag…"
+  echo "waiting for$missing on release ${tag}…"
   sleep 30
   waited=$((waited + 30))
 done
