@@ -437,6 +437,15 @@ mod tests {
         assert_eq!(&der[37..40], &[0x02, 30, 1]);
     }
 
+    /// Windows PowerShell without the module path it inherits: from
+    /// PowerShell 7 (GitHub's runners), it would load 7's modules and miss
+    /// the `Cert:` drive.
+    fn powershell() -> std::process::Command {
+        let mut command = std::process::Command::new("powershell");
+        command.env_remove("PSModulePath");
+        command
+    }
+
     /// A self-signed certificate of the personal store whose key is in an
     /// old CryptoAPI provider, removed with its key on drop.
     struct CspCertificate {
@@ -450,10 +459,7 @@ mod tests {
                 -CertStoreLocation Cert:\\CurrentUser\\My -KeySpec Signature -KeyAlgorithm RSA -KeyLength 2048 \
                 -Provider 'Microsoft Enhanced Cryptographic Provider v1.0'; \
                 $c.Thumbprint; [Convert]::ToBase64String($c.RawData)";
-            let out = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command", script])
-                .output()
-                .unwrap();
+            let out = powershell().args(["-NoProfile", "-NonInteractive", "-Command", script]).output().unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             let out = String::from_utf8(out.stdout).unwrap();
             let mut lines = out.lines().map(str::trim).filter(|l| !l.is_empty());
@@ -485,9 +491,7 @@ mod tests {
     impl Drop for CspCertificate {
         fn drop(&mut self) {
             let script = format!("Remove-Item Cert:\\CurrentUser\\My\\{} -DeleteKey", self.thumbprint);
-            let _ = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-                .status();
+            let _ = powershell().args(["-NoProfile", "-NonInteractive", "-Command", &script]).status();
         }
     }
 
