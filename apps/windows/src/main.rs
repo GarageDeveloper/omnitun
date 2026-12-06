@@ -751,4 +751,21 @@ mod tests {
         assert!(!super::newer("0.4.5", "0.4.5"));
         assert!(!super::newer("0.4.4", "0.4.5"));
     }
+
+    /// The app is a workspace of its own: its version (Cargo.toml and
+    /// tauri.conf.json) must follow the release's, in the root Cargo.toml.
+    #[test]
+    fn version_follows_the_release() {
+        let root = include_str!("../../../Cargo.toml");
+        let release = root
+            .lines()
+            .find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"'))
+            .expect("version in the root Cargo.toml");
+        assert_eq!(env!("CARGO_PKG_VERSION"), release, "raise apps/windows/Cargo.toml's version");
+        let tauri = include_str!("../tauri.conf.json");
+        assert!(
+            tauri.contains(&format!("\"version\": \"{release}\"")),
+            "raise apps/windows/tauri.conf.json's version to {release}"
+        );
+    }
 }

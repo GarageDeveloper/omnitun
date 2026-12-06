@@ -37,7 +37,7 @@ MIN_OS=$(plutil -extract LSMinimumSystemVersion raw apple/Info.plist)
 tag="v$VERSION"
 
 if [ "$publish" = yes ] && gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
-  echo "release $tag exists already in $REPO: raise the version in Cargo.toml" >&2
+  echo "release $tag exists already in $REPO: raise the version in Cargo.toml and apps/windows (Cargo.toml, tauri.conf.json)" >&2
   exit 1
 fi
 if [ "$publish" = yes ] && [ -n "$(git status --porcelain --untracked-files=no)" ]; then
