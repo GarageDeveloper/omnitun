@@ -39,6 +39,7 @@ const STRINGS = {
     login: "Complete the login in your browser.",
     refused: (u) => `Refused to open ${u}: not the profile's server.`,
     pinned: "Certificate saved in the profile.",
+    "folder-up": (n) => (n === 1 ? "1 up" : `${n} up`),
   },
   fr: {
     edit: "Gérer les VPN",
@@ -72,6 +73,7 @@ const STRINGS = {
     login: "Terminez la connexion dans votre navigateur.",
     refused: (u) => `Ouverture de ${u} refusée : ce n'est pas le serveur du profil.`,
     pinned: "Certificat enregistré dans le profil.",
+    "folder-up": (n) => (n === 1 ? "1 connecté" : `${n} connectés`),
   },
 };
 let T = STRINGS.en;
@@ -83,6 +85,27 @@ let sessions = [];
 const messages = new Map();
 /** Profiles with a connection in progress from this window. */
 const busy = new Set();
+/** Folders folded in the window, kept between launches when the storage
+ * allows it. */
+const folded = new Set((() => {
+  try { return JSON.parse(localStorage.getItem("folded") ?? "[]"); } catch { return []; }
+})());
+
+function toggleFolder(folder) {
+  if (!folded.delete(folder)) folded.add(folder);
+  try { localStorage.setItem("folded", JSON.stringify([...folded])); } catch { /* not kept */ }
+  render();
+}
+
+/** Whether `folder` or one of its parents is folded. */
+function hidden(folder, self = true) {
+  if (!folder) return false;
+  const parts = folder.split("/");
+  for (let i = self ? parts.length : parts.length - 1; i > 0; i--) {
+    if (folded.has(parts.slice(0, i).join("/"))) return true;
+  }
+  return false;
+}
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -113,10 +136,20 @@ function render() {
   document.getElementById("empty").hidden = profiles.length > 0;
   let folder = null;
   for (const p of profiles) {
-    if ((p.folder ?? null) !== folder) {
-      folder = p.folder ?? null;
-      if (folder) list.append(el("div", { class: "folder" }, folder));
+    if ((p.folder || null) !== folder) {
+      folder = p.folder || null;
+      if (folder && !hidden(folder, false)) {
+        const open = !folded.has(folder);
+        const inside = profiles.filter((x) => x.folder === folder || x.folder?.startsWith(`${folder}/`));
+        const up = inside.filter((x) => sessions.some((s) => s.id === x.id && s.state === "connected")).length;
+        const f = folder;
+        list.append(el("button", { class: "folder", "aria-expanded": String(open), onclick: () => toggleFolder(f) },
+          el("span", { class: "chevron" }, open ? "▾" : "▸"),
+          el("span", {}, folder),
+          up && !open ? el("span", { class: "folder-up" }, ` · ${t("folder-up", up)}`) : ""));
+      }
     }
+    if (hidden(p.folder || null)) continue;
     const s = sessions.find((x) => x.id === p.id);
     const state = s?.state ?? "disconnected";
     const up = s && state !== "failed";

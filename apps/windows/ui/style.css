@@ -42,7 +42,15 @@ footer button.link { font-size: inherit; }
 #banner, #update { margin: 4px 16px; padding: 8px 10px; border-radius: 8px; font-size: 13px; }
 #banner { background: color-mix(in srgb, var(--bad) 15%, transparent); color: var(--text); }
 #update { background: color-mix(in srgb, var(--accent) 15%, transparent); }
-.folder { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; margin: 8px 2px 0; }
+.folder {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  background: none; border: 0; padding: 4px 2px; margin: 8px 0 0; cursor: pointer; text-align: left;
+  color: var(--muted); font: inherit; font-size: 12px; text-transform: uppercase; letter-spacing: .04em;
+}
+.folder:hover { color: var(--text); }
+.folder:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.folder .chevron { width: 1em; text-transform: none; }
+.folder .folder-up { text-transform: none; letter-spacing: 0; }
 .card {
   background: var(--card);
   border: 1px solid var(--line);
