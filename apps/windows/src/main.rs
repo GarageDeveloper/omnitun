@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::Serialize;
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tokio::sync::oneshot;
@@ -384,9 +384,19 @@ async fn watch(app: AppHandle, state: Shared) {
     let poller = {
         let (app, state) = (app.clone(), state.clone());
         tokio::spawn(async move {
+            // The profiles file may change outside the app (omnitunctl, a
+            // copy, an editor): the window and the menu read it again.
+            let stamp = || store().ok().and_then(|s| std::fs::metadata(s.path()).and_then(|m| m.modified()).ok());
+            let mut seen = stamp();
             loop {
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 refresh(&app, &state).await;
+                let now = stamp();
+                if now != seen {
+                    seen = now;
+                    let _ = app.emit_to("main", "profiles-changed", ());
+                    refresh_tray(&app, &state);
+                }
             }
         })
     };
@@ -556,24 +566,54 @@ fn tray_menu(app: &AppHandle, state: &State) -> tauri::Result<Menu<tauri::Wry>> 
         .map(|s| s.id.clone())
         .collect();
     match profiles() {
-        Ok(profiles) if !profiles.is_empty() => {
-            for p in profiles {
-                let checked = up.contains(&p.id);
-                menu.append(&CheckMenuItem::with_id(
-                    app,
-                    format!("p:{}", p.id),
-                    &p.name,
-                    true,
-                    checked,
-                    None::<&str>,
-                )?)?;
-            }
-        }
+        Ok(profiles) if !profiles.is_empty() => fill_menu(app, &|item| menu.append(item), &profiles, &up, None)?,
         _ => menu.append(&MenuItem::with_id(app, "none", tr("No profile", "Aucun profil"), false, None::<&str>)?)?,
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&MenuItem::with_id(app, "quit", tr("Quit", "Quitter"), true, None::<&str>)?)?;
     Ok(menu)
+}
+
+/// The subfolders of `folder` as submenus, then its VPNs, as in the macOS
+/// menu; a folder's title tells how many of its VPNs are up.
+fn fill_menu(
+    app: &AppHandle,
+    append: &dyn Fn(&dyn IsMenuItem<tauri::Wry>) -> tauri::Result<()>,
+    profiles: &[ProfileView],
+    up: &[String],
+    folder: Option<&str>,
+) -> tauri::Result<()> {
+    let prefix = folder.map(|f| format!("{f}/")).unwrap_or_default();
+    let mut subfolders: Vec<&str> = profiles
+        .iter()
+        .filter_map(|p| p.folder.as_deref()?.strip_prefix(prefix.as_str())?.split('/').next())
+        .filter(|sub| !sub.is_empty())
+        .collect();
+    subfolders.sort_by_key(|sub| sub.to_lowercase());
+    subfolders.dedup();
+    for sub in subfolders {
+        let path = format!("{prefix}{sub}");
+        let count = profiles
+            .iter()
+            .filter(|p| {
+                p.folder.as_deref().is_some_and(|f| f == path || f.starts_with(&format!("{path}/")))
+                    && up.contains(&p.id)
+            })
+            .count();
+        let title = match count {
+            0 => sub.to_owned(),
+            1 => format!("{sub} · {}", tr("1 up", "1 connecté")),
+            n => format!("{sub} · {n} {}", tr("up", "connectés")),
+        };
+        let submenu = Submenu::with_id(app, format!("f:{path}"), title, true)?;
+        fill_menu(app, &|item| submenu.append(item), profiles, up, Some(&path))?;
+        append(&submenu)?;
+    }
+    for p in profiles.iter().filter(|p| p.folder.as_deref().filter(|f| !f.is_empty()) == folder) {
+        let item = CheckMenuItem::with_id(app, format!("p:{}", p.id), &p.name, true, up.contains(&p.id), None::<&str>)?;
+        append(&item)?;
+    }
+    Ok(())
 }
 
 fn refresh_tray(app: &AppHandle, state: &State) {
