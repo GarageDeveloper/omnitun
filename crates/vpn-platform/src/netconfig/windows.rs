@@ -91,6 +91,19 @@ pub(super) async fn unblock_ipv6(net: Ipv6Net, interface: &str) -> anyhow::Resul
 /// on the interface, Windows would ask them any name. A full tunnel's take
 /// every name, with a rule for all of them.
 pub(super) async fn set_dns(session: &str, interface: &str, settings: &TunnelSettings) -> anyhow::Result<()> {
+    set_dns_except(session, interface, settings, &[]).await
+}
+
+/// As `set_dns`, but the session's domains under `taken` (resolved through
+/// the session's DNS proxy, which relays them to the tunnel's servers) stay
+/// out of its rule: of two rules for one name, Windows may keep this one,
+/// and the proxy would never see the names it routes by.
+async fn set_dns_except(
+    session: &str,
+    interface: &str,
+    settings: &TunnelSettings,
+    taken: &[String],
+) -> anyhow::Result<()> {
     check_domains(settings)?;
     let dns = &settings.dns;
     let servers: Vec<String> = dns.servers.iter().map(|s| s.to_string()).collect();
@@ -100,12 +113,18 @@ pub(super) async fn set_dns(session: &str, interface: &str, settings: &TunnelSet
         vec![".".into()]
     } else {
         let domains = if dns.match_domains.is_empty() { &dns.search_domains } else { &dns.match_domains };
+        let domains = super::not_taken(domains, taken);
         if domains.is_empty() {
-            tracing::warn!(session, "split tunnel without DNS domains: tunnel DNS servers left unused");
+            if taken.is_empty() {
+                tracing::warn!(session, "split tunnel without DNS domains: tunnel DNS servers left unused");
+            } else {
+                // All through the proxy now.
+                nrpt::remove(&nrpt::rule(session))?;
+            }
             return Ok(());
         }
         // The domain itself and the names under it.
-        domains.iter().flat_map(|d| [d.clone(), format!(".{d}")]).collect()
+        domains.iter().flat_map(|d| [d.to_string(), format!(".{d}")]).collect()
     };
     nrpt::set(&nrpt::rule(session), &names, &servers)?;
     flush_dns_cache().await;
@@ -121,13 +140,14 @@ pub(super) async fn clear_dns(session: &str, interface: &str) -> anyhow::Result<
 }
 
 /// The proxy's domains go to it through a rule of their own: the NRPT
-/// applies the most specific rule, so the session's own rule (its domains,
-/// or every name in a full tunnel) stays as it is. The NRPT knows no port:
+/// applies the most specific rule, so a full tunnel's rule for every name
+/// stays as it is; the session's domains under the proxy's leave its rule,
+/// since a tie between two rules may go to either. The NRPT knows no port:
 /// the proxy has a loopback address of its own, on port 53.
 pub(super) async fn set_proxy_dns(
     session: &str,
-    _interface: &str,
-    _settings: &TunnelSettings,
+    interface: &str,
+    settings: &TunnelSettings,
     proxy: SocketAddr,
     domains: &[String],
 ) -> anyhow::Result<()> {
@@ -135,15 +155,23 @@ pub(super) async fn set_proxy_dns(
         bail!("the DNS proxy must listen on port 53, not {}", proxy.port());
     }
     let names: Vec<String> = domains.iter().flat_map(|d| [d.clone(), format!(".{d}")]).collect();
-    nrpt::set(&proxy_rule(session), &names, &[proxy.ip().to_string()])
+    nrpt::set(&proxy_rule(session), &names, &[proxy.ip().to_string()])?;
+    if !settings.dns.servers.is_empty() {
+        set_dns_except(session, interface, settings, domains).await?;
+    }
+    Ok(())
 }
 
+/// `restore`: the session goes on, its own domains back in its rule.
 pub(super) async fn clear_proxy_dns(
     session: &str,
-    _interface: &str,
-    _settings: &TunnelSettings,
-    _restore: bool,
+    interface: &str,
+    settings: &TunnelSettings,
+    restore: bool,
 ) -> anyhow::Result<()> {
+    if restore && !settings.dns.servers.is_empty() {
+        set_dns(session, interface, settings).await?;
+    }
     nrpt::remove(&proxy_rule(session))
 }
 

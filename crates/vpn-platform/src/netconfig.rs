@@ -902,7 +902,7 @@ fn link_resolvers_linux(text: &str, ignore: &[String]) -> Vec<SocketAddr> {
 
 /// The session's domains the DNS proxy does not resolve: not under one of
 /// `taken`.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn not_taken<'a>(domains: &'a [String], taken: &[String]) -> Vec<&'a String> {
     domains.iter().filter(|d| !taken.iter().any(|t| vpn_core::destination::is_under(d, t))).collect()
 }
