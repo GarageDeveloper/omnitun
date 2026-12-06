@@ -533,6 +533,14 @@ async fn daemon() -> anyhow::Result<Daemon> {
     Daemon::open(brand::CLI).await
 }
 
+/// "name: message: ", without doubling the colon a gateway's message may
+/// already end with ("Please enter your one-time code:").
+fn prompt_label(name: &str, message: &str) -> String {
+    let message = message.trim_end();
+    let message = message.strip_suffix(':').unwrap_or(message).trim_end();
+    format!("{name}: {message}: ")
+}
+
 /// Prompts and progress of one connection, in the terminal.
 struct Terminal<'a> {
     name: String,
@@ -542,7 +550,7 @@ struct Terminal<'a> {
 #[async_trait::async_trait]
 impl Interaction for Terminal<'_> {
     async fn ask(&self, prompt: &Prompt) -> anyhow::Result<Option<Zeroizing<String>>> {
-        let label = format!("{}: {}: ", self.name, printable(&prompt.message));
+        let label = prompt_label(&self.name, &printable(&prompt.message));
         // Codes too: a server that wants them echoed asks for Text.
         let hidden = matches!(prompt.kind, PromptKind::Secret | PromptKind::Otp);
         tokio::task::spawn_blocking(move || -> anyhow::Result<Option<Zeroizing<String>>> {
@@ -824,6 +832,16 @@ fn completion_keys(profiles: &[vpn_core::Profile]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prompt_labels_end_with_one_colon() {
+        assert_eq!(super::prompt_label("vpn", "Password for alice@gw"), "vpn: Password for alice@gw: ");
+        assert_eq!(
+            super::prompt_label("vpn", "Please enter your one-time code:"),
+            "vpn: Please enter your one-time code: "
+        );
+        assert_eq!(super::prompt_label("vpn", "Code :  "), "vpn: Code: ");
+    }
+
     use super::*;
 
     fn profile(name: &str, folder: Option<&str>) -> vpn_core::Profile {
