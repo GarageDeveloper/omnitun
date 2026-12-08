@@ -2,8 +2,8 @@
 
 [![CI](https://github.com/GarageDeveloper/omnitun/actions/workflows/ci.yml/badge.svg)](https://github.com/GarageDeveloper/omnitun/actions/workflows/ci.yml)
 
-One VPN client for macOS and Linux, written in Rust, for the VPNs of many
-vendors.
+One VPN client for macOS, Windows and Linux, written in Rust, for the VPNs
+of many vendors.
 
 Vendor clients can be buggy and restrictive, and each vendor needs its
 own, so connecting to several companies means installing several of them.
@@ -23,8 +23,8 @@ Supported protocols:
 
 Beyond connecting:
 
-- **VPN chaining**: a VPN can run through another one, which is connected
-  first if needed;
+- **VPN chaining**: a VPN can run through another one, which is automagically
+  connected first if needed;
 - **split mode on demand**: a VPN that takes all traffic can also be
   connected with only a list of networks through it;
 - **routes by domain**: `*.corp-saas.com` through a split tunnel, or
@@ -36,9 +36,9 @@ Beyond connecting:
 - automatic reconnection, folders to organize many VPNs, and a diagnostic
   report that leaves out secrets and addresses.
 
-On macOS, a menu bar app (English and French) creates, imports and runs
-the VPNs; on Windows, an app in the notification area runs them;
-`omnitunctl` does the same from a terminal, on macOS, Linux and Windows.
+On macOS a menu bar app, on Windows an app in the notification area (both
+in English and French) create, import and run the VPNs; `omnitunctl` does
+the same from a terminal, on macOS, Windows and Linux.
 It imports the VPNs of FortiClient, Viscosity, OpenVPN Connect, System
 Settings (Cisco IPSec and L2TP), `.ovpn` files and WireGuard `.conf` files;
 on Windows, those of Viscosity, OpenVPN Connect and FortiClient's SSL VPNs
@@ -66,9 +66,11 @@ macOS 14 or later.
 ### Download (Windows)
 
 Windows 11 and later, x64 and ARM64: `Omnitun-<version>-x64.msi` and
-`Omnitun-<version>-arm64.msi` on the same Releases page. The installer is
-not signed yet, so SmartScreen warns before running it ("More info", then
-"Run anyway").
+`Omnitun-<version>-arm64.msi` on the same Releases page. The first Windows
+version, 0.5.0, is a pre-release for now:
+**[download 0.5.0](https://github.com/GarageDeveloper/omnitun/releases/tag/v0.5.0)**.
+The installer is not signed yet, so SmartScreen warns before running it
+("More info", then "Run anyway").
 
 It installs the service (`omnitund`, started at boot), the engine, the
 Omnitun app (Start menu, and the notification area at sign-in),
@@ -136,12 +138,13 @@ then `OMNITUN_SOCKET=/tmp/omnitund.sock target/debug/omnitunctl connect paris`.
 
 ## Use
 
-Profiles live in `~/.config/omnitun/profiles.toml`; see
+Profiles live in `~/.config/omnitun/profiles.toml`
+(`%APPDATA%\omnitun\profiles.toml` on Windows); see
 [examples/profiles.toml](examples/profiles.toml).
 
 ```sh
 omnitunctl import forticlient --write      # FortiClient's VPNs (Windows: SSL VPNs)
-omnitunctl secret set paris                # password in the Keychain (optional)
+omnitunctl secret set paris                # password in the Keychain or Credential Manager (optional)
 omnitunctl connect paris branch            # two tunnels side by side
 omnitunctl status                          # uptime, gateway, DNS, drops, traffic
 omnitunctl watch                           # follows state changes
@@ -205,13 +208,15 @@ how it is without it. Limits:
 
 ### Shell completions
 
-`omnitunctl completions bash|zsh` prints a script that completes the
+`omnitunctl completions bash|zsh|powershell` prints a script that completes the
 subcommands, the options, the files, and the profile names (read from the
 profiles file, the one given with `--config` included). The macOS package
 installs both: zsh finds `/usr/local/share/zsh/site-functions/_omnitunctl`
 once `compinit` runs in `.zshrc`, and bash-completion 2 (Homebrew's
 `bash-completion@2`) loads `/usr/local/share/bash-completion/completions/omnitunctl`.
-From source, or on Linux:
+On Windows, add
+`omnitunctl completions powershell | Out-String | Invoke-Expression` to
+`$PROFILE`. From source, or on Linux:
 
 ```sh
 omnitunctl completions zsh > "${fpath[1]}/_omnitunctl"   # a folder of your fpath you can write to
@@ -222,7 +227,7 @@ omnitunctl completions bash > ~/.local/share/bash-completion/completions/omnitun
 ## Architecture
 
 ```
- user                                 root
+ user                                 root (SYSTEM on Windows)
 ┌──────────────────┐  Unix socket   ┌────────────────────────────────────────┐
 │ app, omnitunctl  │  JSON lines    │ omnitund                               │
 │  TOML profiles   │ ─────────────▶ │  Manager ── Registry (conflicts)       │
@@ -235,21 +240,26 @@ omnitunctl completions bash > ~/.local/share/bash-completion/completions/omnitun
                                     └────────────────────────────────────────┘
 ```
 
+On Windows the socket is a named pipe, the tun interfaces are Wintun's,
+and the service keeps them: each engine gets its packets over a pipe.
+
 | Crate | Role |
 |---|---|
 | `vpn-core` | `Engine` trait, `TunnelSettings`, profiles, `Prompter`, IPC protocol |
-| `vpn-platform` | One tun interface per session, routes, split DNS, conflict registry |
+| `vpn-platform` | One tun interface per session, routes, split DNS, conflict registry (macOS, Linux, Windows) |
+| `vpn-transport` | Local channels between the service and its clients: Unix sockets, or named pipes with an ACL on Windows |
 | `vpn-fortissl` | Fortinet SSL VPN: portal login, XML configuration, PPP over TLS |
 | `vpn-ipsec` | IKEv1 and IKEv2 initiators, ESP in user space (UDP 4500) |
 | `vpn-openvpn` | OpenVPN client (TLS mode, `dev tun`): TLS control channel (tls-auth, tls-crypt), AES-GCM / ChaCha20-Poly1305 data channel, renegotiation |
 | `vpn-l2tp` | L2TP over IPsec (RFC 3193): transport mode IPsec SA, L2TP tunnel and session, PPP (PAP, CHAP, MS-CHAPv2, IPCP) |
 | `vpn-wireguard` | WireGuard client (one peer) on boringtun |
 | `vpn-tls` | Client certificates whose key stays with the user (the client signs), shared by the TLS engines |
-| `daemon` → `omnitund` | Root daemon: sessions, reconnection, conflicts, tunnel interfaces, routes and DNS; no protocol code |
-| `engine` → `omnitun-engine` | One connection attempt (TLS, SAML, IKE, ESP…), started by the daemon as the `_omnitun` user, in a sandbox |
-| `vpn-client` | Shared user side: profiles, Keychain, talking to the daemon, imports |
+| `daemon` → `omnitund` | Privileged service (root, or SYSTEM as a Windows service): sessions, reconnection, conflicts, tunnel interfaces, routes and DNS; no protocol code |
+| `engine` → `omnitun-engine` | One connection attempt (TLS, SAML, IKE, ESP…), started by the daemon as the `_omnitun` user in a sandbox; on Windows as LocalService with a restricted token, at low integrity, in a job object |
+| `vpn-client` | Shared user side: profiles, Keychain or Credential Manager, talking to the daemon, imports |
 | `vpn-ffi` | Swift bindings of `vpn-client` (UniFFI) for the macOS app |
 | `cli` → `omnitunctl` | Command-line client |
+| `apps/windows` | The Windows app (Tauri 2): window, notification area menu, VPN editor, WinSparkle updates |
 
 Principles:
 
@@ -258,11 +268,12 @@ Principles:
   knows nothing of tun interfaces or routes.
 - **Privilege separation.** Only `omnitund` runs as root, and it contains
   no protocol code: engines run unprivileged and sandboxed. Secrets stay in
-  the user's Keychain (OpenVPN keys excepted, see Limitations) and reach an
+  the user's Keychain, Credential Manager on Windows (OpenVPN keys excepted,
+  see Limitations) and reach an
   engine only when it asks; one-time codes are never stored. The SAML browser opens in the user's session.
 - **Several VPNs at once.** Each session has its own tun interface, routes
-  and DNS resolver (a dedicated `scutil` key on macOS, per-link DNS with
-  `resolvectl` on Linux). The registry refuses what would divert another
+  and DNS resolver (a dedicated `scutil` key on macOS, NRPT rules on
+  Windows, per-link DNS with `resolvectl` on Linux). The registry refuses what would divert another
   session's traffic (two full tunnels, the same route, the same DNS
   domain) and warns about partial overlaps. Each gateway keeps a host route
   through the physical interface. A VPN can also run *through* another one
@@ -273,7 +284,8 @@ Principles:
 
 ## Development
 
-What CI checks (clippy and the tests on Linux and macOS):
+What CI checks (clippy and the tests on Linux, macOS and Windows; the
+Windows app's with `--manifest-path apps/windows/Cargo.toml`):
 
 ```sh
 cargo fmt --all --check
@@ -285,7 +297,8 @@ cargo deny check licenses
 `cargo test -p vpn-ipsec` tests one crate, `cargo test -p vpn-ipsec eap`
 the tests whose name contains `eap`. The app's text is in English and
 French: a new string needs its entry in
-`apple/Resources/fr.lproj/Localizable.strings`. See
+`apple/Resources/fr.lproj/Localizable.strings`, and in the Windows app's
+`apps/windows/ui/*.js` and `tr()` calls. See
 [apple/README.md](apple/README.md) to build the app.
 
 The tests are unit tests and loopback tests against fake gateways. The
@@ -326,6 +339,8 @@ Each has a README.
   running. A client certificate signs each renegotiation and reconnection
   from the app, or from `omnitunctl connect`, which then stays in the
   foreground.
+- Windows: the installer and the binaries are not signed yet; FortiClient's
+  IPsec VPNs are not imported.
 - Linux: command line only, and the engines are not sandboxed yet.
 
 ## Security
