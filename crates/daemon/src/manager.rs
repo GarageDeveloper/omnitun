@@ -44,6 +44,9 @@ const MIN_MTU: u16 = 576;
 const MAX_MTU: u16 = 9000;
 /// A tunnel that stayed up this long resets the reconnect counter.
 const STABLE_UPTIME: Duration = Duration::from_secs(60);
+/// How often a connected session checks that its resolver entries are
+/// still as it wrote them (#55).
+const DNS_CHECK: Duration = Duration::from_secs(30);
 const WATCH_QUEUE: usize = 256;
 /// An idle deadline drifts from one tick to the next by the time `ioreg`
 /// took: within this, it is the same one.
@@ -222,6 +225,7 @@ impl Manager {
             routed_by_domain: Vec::new(),
             announced: None,
             auto_disconnect: None,
+            dns_rewritten: Vec::new(),
         }));
         // The engine asks the owner's client directly, on this socket.
         let prompt_socket = vpn_core::ipc::prompt_socket_path(&self.control_socket, &profile.id);
@@ -344,6 +348,15 @@ impl Manager {
                 };
                 match watched {
                     Ok(Watched { event: Event::Expiring { .. }, .. }) if !expiring => {}
+                    // A session changed without a new state: this
+                    // watcher's own list again (older clients know it).
+                    Ok(Watched { event: Event::Status { .. }, owner })
+                        if owner.as_ref().is_none_or(|owner| user.may_act_for(owner)) =>
+                    {
+                        if !link.send(Event::Status { sessions: manager.status(&user) }) {
+                            return;
+                        }
+                    }
                     Ok(w) if w.owner.as_ref().is_none_or(|owner| user.may_act_for(owner)) => {
                         if !link.send(w.event) {
                             return;
@@ -772,6 +785,8 @@ impl Runner {
         let claims = SessionClaims { manager: &self.manager, session: &self.profile.id };
         let mut claims_changed = self.manager.claims_changed.subscribe();
         claims_changed.mark_unchanged();
+        let mut dns_check = tokio::time::interval_at(tokio::time::Instant::now() + DNS_CHECK, DNS_CHECK);
+        dns_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let result = {
             let run = engine.run(&self.stats, &device);
             tokio::pin!(run);
@@ -812,6 +827,7 @@ impl Runner {
                     },
                     _ = expired => applied.expire_dynamic(&claims).await,
                     Ok(()) = claims_changed.changed() => applied.sessions_changed(&claims).await,
+                    _ = dns_check.tick() => self.check_dns(&applied).await,
                 }
                 let routed = applied.dynamic_entries();
                 let mut info = self.info.lock().unwrap();
@@ -831,10 +847,34 @@ impl Runner {
         }
         engine.stop().await;
         applied.revert().await;
+        self.info.lock().unwrap().dns_rewritten.clear();
         // After the resolver configuration that pointed at it.
         drop(proxy);
         drop(device);
         result
+    }
+
+    /// Records what another program changed in the session's resolver
+    /// entries, and tells the watchers when that changes (#55). Entries are
+    /// not written again: two agents would take turns.
+    async fn check_dns(&self, applied: &vpn_platform::AppliedConfig) {
+        let rewritten = applied.dns_rewritten().await;
+        let name = &self.profile.name;
+        {
+            let mut info = self.info.lock().unwrap();
+            if info.dns_rewritten == rewritten {
+                return;
+            }
+            for message in rewritten.iter().filter(|m| !info.dns_rewritten.contains(m)) {
+                tracing::warn!(session = name, "{message}; names it resolves may fail, reconnect once it stops");
+            }
+            if rewritten.is_empty() {
+                tracing::info!(session = name, "resolver entries as written again");
+            }
+            info.dns_rewritten = rewritten;
+        }
+        let event = Event::Status { sessions: Vec::new() };
+        let _ = self.manager.events.send(Watched { owner: Some(self.owner.id.clone()), event });
     }
 
     /// The session's DNS proxy, when its profile lists domains for this
@@ -1304,6 +1344,7 @@ mod tests {
             routed_by_domain: Vec::new(),
             announced: None,
             auto_disconnect: None,
+            dns_rewritten: Vec::new(),
         };
         let stats = Arc::new(TunnelStats::default());
         stats.record_rx(100);
@@ -1778,6 +1819,27 @@ mod tests {
             panic!("expected the status first")
         };
         assert_eq!(sessions.len(), 1);
+    }
+
+    /// A session that changes without a new state (its resolver entries
+    /// rewritten): each watcher gets its own list again, others nothing.
+    #[tokio::test]
+    async fn a_changed_session_refreshes_its_watchers() {
+        let m = Arc::new(Manager::default());
+        let (mine, mut mine_rx) = mpsc::channel(8);
+        let (theirs, mut theirs_rx) = mpsc::channel(8);
+        m.watch(&User::uid(1000), ClientLink::new(mine), true);
+        m.watch(&User::uid(1001), ClientLink::new(theirs), true);
+        assert!(matches!(mine_rx.recv().await, Some(Event::Status { .. })));
+        assert!(matches!(theirs_rx.recv().await, Some(Event::Status { .. })));
+        fake_session(&m, "paris", 1000);
+        let event = Event::Status { sessions: Vec::new() };
+        let _ = m.events.send(Watched { owner: Some(UserId::Uid(1000)), event });
+        let Some(Event::Status { sessions }) = timeout(Duration::from_secs(2), mine_rx.recv()).await.unwrap() else {
+            panic!("expected the status")
+        };
+        assert_eq!(sessions.len(), 1, "the watcher's own list, not the marker");
+        assert!(timeout(Duration::from_millis(200), theirs_rx.recv()).await.is_err());
     }
 
     /// A session ends and leaves the table as its task finishes; a new

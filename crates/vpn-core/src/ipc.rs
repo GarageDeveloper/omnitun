@@ -252,6 +252,10 @@ pub struct SessionInfo {
     /// When the session disconnects by itself, if its profile says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_disconnect: Option<Planned>,
+    /// What another program changed in the session's resolver entries
+    /// (#55): names it routes may no longer resolve.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns_rewritten: Vec<String>,
 }
 
 /// The routing a gateway announced.
