@@ -681,6 +681,51 @@ fn scutil_key(session: &str, entity: &str) -> String {
     format!("{SERVICE_PREFIX}{}-{session}/{entity}", vpn_core::brand::ID)
 }
 
+/// Changes to this service's resolver entries, by any program: the value
+/// grows with each change. On macOS, a thread follows the dynamic store's
+/// notifications from the first call; elsewhere it never changes.
+pub fn dns_entries_changed() -> tokio::sync::watch::Receiver<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        static WATCHING: std::sync::Once = std::sync::Once::new();
+        WATCHING.call_once(|| {
+            if let Err(e) = std::thread::Builder::new().name("dns-entries".into()).spawn(watch_dns_entries) {
+                tracing::warn!("cannot follow resolver entry changes: {e}");
+            }
+        });
+    }
+    DNS_CHANGES.subscribe()
+}
+
+static DNS_CHANGES: LazyLock<tokio::sync::watch::Sender<u64>> = LazyLock::new(|| tokio::sync::watch::channel(0).0);
+
+/// Runs a run loop that bumps `dns_entries_changed` whenever one of this
+/// service's resolver entries changes, until the process ends.
+#[cfg(target_os = "macos")]
+fn watch_dns_entries() {
+    use core_foundation::array::CFArray;
+    use core_foundation::runloop::{CFRunLoop, kCFRunLoopCommonModes};
+    use core_foundation::string::CFString;
+    use system_configuration::dynamic_store::{SCDynamicStore, SCDynamicStoreBuilder, SCDynamicStoreCallBackContext};
+
+    fn changed(_: SCDynamicStore, _: CFArray<CFString>, _: &mut ()) {
+        DNS_CHANGES.send_modify(|n| *n = n.wrapping_add(1));
+    }
+    let store = SCDynamicStoreBuilder::new(format!("{}-dns-entries", vpn_core::brand::ID).as_str())
+        .callback_context(SCDynamicStoreCallBackContext { callout: changed, info: () })
+        .build();
+    let pattern = CFString::new(&format!("{SERVICE_PREFIX}{}-.*/DNS", vpn_core::brand::ID));
+    let keys: CFArray<CFString> = CFArray::from_CFTypes(&[]);
+    if !store.set_notification_keys(&keys, &CFArray::from_CFTypes(&[pattern])) {
+        tracing::warn!("cannot follow resolver entry changes: the dynamic store refused the pattern");
+        return;
+    }
+    let source = store.create_run_loop_source();
+    CFRunLoop::get_current().add_source(&source, unsafe { kCFRunLoopCommonModes });
+    CFRunLoop::run_current();
+    tracing::warn!("resolver entry changes no longer followed");
+}
+
 /// A resolver entry as this session wrote it.
 #[cfg(any(target_os = "macos", test))]
 #[derive(Debug)]

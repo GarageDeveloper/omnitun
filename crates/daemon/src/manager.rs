@@ -44,9 +44,10 @@ const MIN_MTU: u16 = 576;
 const MAX_MTU: u16 = 9000;
 /// A tunnel that stayed up this long resets the reconnect counter.
 const STABLE_UPTIME: Duration = Duration::from_secs(60);
-/// How often a connected session checks that its resolver entries are
-/// still as it wrote them (#55).
-const DNS_CHECK: Duration = Duration::from_secs(30);
+/// A connected session checks its resolver entries when they change (macOS
+/// notifies it), and at this interval in case a notification was missed
+/// (#55).
+const DNS_CHECK: Duration = Duration::from_secs(300);
 const WATCH_QUEUE: usize = 256;
 /// An idle deadline drifts from one tick to the next by the time `ioreg`
 /// took: within this, it is the same one.
@@ -787,6 +788,8 @@ impl Runner {
         claims_changed.mark_unchanged();
         let mut dns_check = tokio::time::interval_at(tokio::time::Instant::now() + DNS_CHECK, DNS_CHECK);
         dns_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut dns_changed = vpn_platform::dns_entries_changed();
+        dns_changed.mark_unchanged();
         let result = {
             let run = engine.run(&self.stats, &device);
             tokio::pin!(run);
@@ -828,6 +831,13 @@ impl Runner {
                     _ = expired => applied.expire_dynamic(&claims).await,
                     Ok(()) = claims_changed.changed() => applied.sessions_changed(&claims).await,
                     _ = dns_check.tick() => self.check_dns(&applied).await,
+                    Ok(()) = dns_changed.changed() => {
+                        // A burst of changes (another agent rewriting every
+                        // entry) settles first, then one check.
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        dns_changed.mark_unchanged();
+                        self.check_dns(&applied).await;
+                    }
                 }
                 let routed = applied.dynamic_entries();
                 let mut info = self.info.lock().unwrap();
