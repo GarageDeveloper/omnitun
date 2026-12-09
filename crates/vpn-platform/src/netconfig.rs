@@ -375,7 +375,7 @@ impl AppliedConfig {
     }
 
     /// The resolver entries this session wrote, as it wrote them.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(target_os = "macos")]
     fn published_dns(&self) -> Vec<Published> {
         let mut entries = Vec::new();
         let dns = &self.settings.dns;
@@ -673,10 +673,10 @@ async fn os_delete_route(net: Ipv4Net, via: &Via) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 const SERVICE_PREFIX: &str = "State:/Network/Service/";
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn scutil_key(session: &str, entity: &str) -> String {
     format!("{SERVICE_PREFIX}{}-{session}/{entity}", vpn_core::brand::ID)
 }
@@ -727,7 +727,7 @@ fn watch_dns_entries() {
 }
 
 /// A resolver entry as this session wrote it.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 #[derive(Debug)]
 struct Published {
     key: String,
@@ -738,7 +738,7 @@ struct Published {
     port: Option<u16>,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 impl Published {
     /// What changed, given the entry now (`None`: it is gone).
     fn compare(&self, now: Option<(Vec<String>, Option<u16>)>) -> Option<String> {
@@ -757,7 +757,7 @@ impl Published {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn show_servers(servers: &[String], port: Option<u16>) -> String {
     let list = if servers.is_empty() { "no server".to_owned() } else { servers.join(", ") };
     match port {
@@ -768,7 +768,7 @@ fn show_servers(servers: &[String], port: Option<u16>) -> String {
 
 /// `ServerAddresses` and `ServerPort` of `scutil`'s `show` output; `None`
 /// when there is no such key.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn parse_dns_entry(text: &str) -> Option<(Vec<String>, Option<u16>)> {
     if !text.trim_start().starts_with("<dictionary>") {
         return None;
@@ -1192,6 +1192,7 @@ mod tests {
         assert!(!super::route_added("", "::/1", "utun6"));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn resolver_entries_read_back() {
         let proxy = "<dictionary> {\n  ServerAddresses : <array> {\n    0 : 127.0.0.1\n  }\n  ServerPort : 53124\n  \
@@ -1202,6 +1203,7 @@ mod tests {
         assert_eq!(super::parse_dns_entry("  No such key\n"), None);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn rewritten_entries_are_reported() {
         let entry = super::Published {
