@@ -704,6 +704,9 @@ fn print_status(sessions: &[SessionInfo]) {
         {
             row("detail", printable(detail));
         }
+        for message in &s.dns_rewritten {
+            row("DNS warning", printable(message));
+        }
         if let Some(interface) = &s.interface {
             let mut value = interface.clone();
             if let Some(address) = &s.address {

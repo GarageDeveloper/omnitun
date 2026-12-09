@@ -362,6 +362,7 @@
 "via %@" = "via %@";
 "Connect in Split Mode" = "Connecter en mode split";
 "split mode" = "mode split";
+"DNS taken over by another program" = "DNS détourné par un autre programme";
 "Move to Folder" = "Déplacer vers un dossier";
 "New Folder…" = "Nouveau dossier…";
 "New Folder" = "Nouveau dossier";

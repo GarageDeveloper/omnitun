@@ -554,6 +554,7 @@ mod tests {
             routed_by_domain: Vec::new(),
             announced: None,
             auto_disconnect: None,
+            dns_rewritten: Vec::new(),
         };
         let (company, lab, home) = (named("company", true), named("lab", false), named("home", false));
         let profiles = [company.clone(), lab.clone(), home.clone()];

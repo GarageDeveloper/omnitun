@@ -107,7 +107,8 @@ final class AppModel: ObservableObject {
 
     var hasProblem: Bool {
         if case .unavailable = service { return true }
-        return !failures.isEmpty || sessions.values.contains { $0.state == .failed }
+        return !failures.isEmpty
+            || sessions.values.contains { $0.state == .failed || ($0.state == .connected && !$0.dnsRewritten.isEmpty) }
     }
 
     /// Connected in split mode: its split-mode networks, not all traffic.

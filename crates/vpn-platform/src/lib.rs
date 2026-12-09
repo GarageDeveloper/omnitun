@@ -16,7 +16,9 @@ mod tun;
 
 pub use conflicts::{Claims, Conflict, Registry};
 pub use dynamic::Direction;
-pub use netconfig::{AppliedConfig, DynamicClaims, Through, apply, cleanup_stale, current_resolvers};
+pub use netconfig::{
+    AppliedConfig, DynamicClaims, Through, apply, cleanup_stale, current_resolvers, dns_entries_changed,
+};
 pub use runtime::prepare_runtime_dir;
 #[cfg(windows)]
 pub use tun::TunPackets;

@@ -297,6 +297,9 @@ pub struct Session {
     pub announced: Option<Announced>,
     /// When it disconnects by itself, if its profile says so.
     pub auto_disconnect: Option<PlannedDisconnect>,
+    /// What another program changed in its resolver entries: names it
+    /// routes may no longer resolve.
+    pub dns_rewritten: Vec<String>,
 }
 
 /// Which limit of the profile disconnects a session.
@@ -372,6 +375,7 @@ impl From<SessionInfo> for Session {
             dynamic_routes: s.dynamic_routes.try_into().unwrap_or(u32::MAX),
             announced: s.announced.map(Into::into),
             auto_disconnect: s.auto_disconnect.map(Into::into),
+            dns_rewritten: s.dns_rewritten.iter().map(|m| vpn_client::printable(m)).collect(),
         }
     }
 }

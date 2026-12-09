@@ -65,6 +65,8 @@ pub struct AppliedConfig {
     reserved: Vec<Ipv4Addr>,
     /// To put the DNS back as it was without the proxy (Linux).
     settings: TunnelSettings,
+    /// The DNS proxy in use and the domains it resolves.
+    proxy: Option<(SocketAddr, Vec<String>)>,
 }
 
 /// Who else routes what: the conflict registry, seen by a session.
@@ -118,6 +120,7 @@ pub async fn apply(
         .flatten()
         .collect(),
         settings: settings.clone(),
+        proxy: None,
     };
     if let Err(e) = applied.install(settings, gateway_via).await {
         applied.revert().await;
@@ -345,8 +348,59 @@ impl AppliedConfig {
         }
         self.undo.push(Undo::ProxyDns);
         set_proxy_dns(&self.session, &self.interface, &self.settings, proxy, domains).await?;
+        self.proxy = Some((proxy, domains.to_vec()));
         flush_dns_cache().await;
         Ok(())
+    }
+
+    /// What another program changed in the resolver entries this session
+    /// published, one line each: another DNS agent may rewrite every
+    /// service's servers (#55). Empty when they are as written, and on
+    /// systems without such entries.
+    pub async fn dns_rewritten(&self) -> Vec<String> {
+        #[cfg(target_os = "macos")]
+        {
+            let mut found = Vec::new();
+            for entry in self.published_dns() {
+                let script = format!("show {}\n", entry.key);
+                match cmd::run_with_stdin("/usr/sbin/scutil", &[], Some(&script)).await {
+                    Ok(out) => found.extend(entry.compare(parse_dns_entry(&out))),
+                    Err(e) => tracing::debug!(session = self.session, "cannot read {}: {e:#}", entry.key),
+                }
+            }
+            found
+        }
+        #[cfg(not(target_os = "macos"))]
+        Vec::new()
+    }
+
+    /// The resolver entries this session wrote, as it wrote them.
+    #[cfg(target_os = "macos")]
+    fn published_dns(&self) -> Vec<Published> {
+        let mut entries = Vec::new();
+        let dns = &self.settings.dns;
+        if self.undo.iter().any(|u| matches!(u, Undo::Dns)) {
+            let taken = self.proxy.as_ref().map(|(_, d)| d.as_slice()).unwrap_or_default();
+            let domains = if dns.match_domains.is_empty() { &dns.search_domains } else { &dns.match_domains };
+            // A split tunnel without domains of its own publishes nothing.
+            if self.settings.full_tunnel || !not_taken(domains, taken).is_empty() {
+                entries.push(Published {
+                    key: scutil_key(&self.session, "DNS"),
+                    what: "the tunnel's resolver entry",
+                    servers: dns.servers.iter().map(ToString::to_string).collect(),
+                    port: None,
+                });
+            }
+        }
+        if let Some((proxy, _)) = &self.proxy {
+            entries.push(Published {
+                key: scutil_key(&format!("{}-dns-proxy", self.session), "DNS"),
+                what: "the DNS proxy's resolver entry",
+                servers: vec![proxy.ip().to_string()],
+                port: Some(proxy.port()),
+            });
+        }
+        entries
     }
 
     /// The DNS proxy is gone: the DNS goes back to how it is without it
@@ -354,6 +408,7 @@ impl AppliedConfig {
     pub async fn stop_proxy(&mut self) {
         if let Some(i) = self.undo.iter().position(|u| matches!(u, Undo::ProxyDns)) {
             self.undo.remove(i);
+            self.proxy = None;
             if let Err(e) = clear_proxy_dns(&self.session, &self.interface, &self.settings, true).await {
                 tracing::warn!(session = self.session, "cannot put the DNS back without the proxy: {e:#}");
             }
@@ -624,6 +679,115 @@ const SERVICE_PREFIX: &str = "State:/Network/Service/";
 #[cfg(target_os = "macos")]
 fn scutil_key(session: &str, entity: &str) -> String {
     format!("{SERVICE_PREFIX}{}-{session}/{entity}", vpn_core::brand::ID)
+}
+
+/// Changes to this service's resolver entries, by any program: the value
+/// grows with each change. On macOS, a thread follows the dynamic store's
+/// notifications from the first call; elsewhere it never changes.
+pub fn dns_entries_changed() -> tokio::sync::watch::Receiver<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        static WATCHING: std::sync::Once = std::sync::Once::new();
+        WATCHING.call_once(|| {
+            if let Err(e) = std::thread::Builder::new().name("dns-entries".into()).spawn(watch_dns_entries) {
+                tracing::warn!("cannot follow resolver entry changes: {e}");
+            }
+        });
+    }
+    DNS_CHANGES.subscribe()
+}
+
+static DNS_CHANGES: LazyLock<tokio::sync::watch::Sender<u64>> = LazyLock::new(|| tokio::sync::watch::channel(0).0);
+
+/// Runs a run loop that bumps `dns_entries_changed` whenever one of this
+/// service's resolver entries changes, until the process ends.
+#[cfg(target_os = "macos")]
+fn watch_dns_entries() {
+    use core_foundation::array::CFArray;
+    use core_foundation::runloop::{CFRunLoop, kCFRunLoopCommonModes};
+    use core_foundation::string::CFString;
+    use system_configuration::dynamic_store::{SCDynamicStore, SCDynamicStoreBuilder, SCDynamicStoreCallBackContext};
+
+    fn changed(_: SCDynamicStore, _: CFArray<CFString>, _: &mut ()) {
+        DNS_CHANGES.send_modify(|n| *n = n.wrapping_add(1));
+    }
+    let store = SCDynamicStoreBuilder::new(format!("{}-dns-entries", vpn_core::brand::ID).as_str())
+        .callback_context(SCDynamicStoreCallBackContext { callout: changed, info: () })
+        .build();
+    let pattern = CFString::new(&format!("{SERVICE_PREFIX}{}-.*/DNS", vpn_core::brand::ID));
+    let keys: CFArray<CFString> = CFArray::from_CFTypes(&[]);
+    if !store.set_notification_keys(&keys, &CFArray::from_CFTypes(&[pattern])) {
+        tracing::warn!("cannot follow resolver entry changes: the dynamic store refused the pattern");
+        return;
+    }
+    let source = store.create_run_loop_source();
+    CFRunLoop::get_current().add_source(&source, unsafe { kCFRunLoopCommonModes });
+    CFRunLoop::run_current();
+    tracing::warn!("resolver entry changes no longer followed");
+}
+
+/// A resolver entry as this session wrote it.
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+struct Published {
+    key: String,
+    /// For people.
+    what: &'static str,
+    servers: Vec<String>,
+    /// `None`: the default one, 53.
+    port: Option<u16>,
+}
+
+#[cfg(target_os = "macos")]
+impl Published {
+    /// What changed, given the entry now (`None`: it is gone).
+    fn compare(&self, now: Option<(Vec<String>, Option<u16>)>) -> Option<String> {
+        let wrote = show_servers(&self.servers, self.port);
+        match now {
+            None => Some(format!("{} was removed by another program (it pointed to {wrote})", self.what)),
+            Some((servers, port)) if servers != self.servers || port.filter(|p| *p != 53) != self.port => {
+                Some(format!(
+                    "{} points to {} instead of {wrote}: another DNS agent rewrote it",
+                    self.what,
+                    show_servers(&servers, port)
+                ))
+            }
+            Some(_) => None,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn show_servers(servers: &[String], port: Option<u16>) -> String {
+    let list = if servers.is_empty() { "no server".to_owned() } else { servers.join(", ") };
+    match port {
+        Some(port) => format!("{list} port {port}"),
+        None => list,
+    }
+}
+
+/// `ServerAddresses` and `ServerPort` of `scutil`'s `show` output; `None`
+/// when there is no such key.
+#[cfg(target_os = "macos")]
+fn parse_dns_entry(text: &str) -> Option<(Vec<String>, Option<u16>)> {
+    if !text.trim_start().starts_with("<dictionary>") {
+        return None;
+    }
+    let (mut servers, mut port) = (Vec::new(), None);
+    let mut in_servers = false;
+    for line in text.lines().map(str::trim) {
+        if in_servers {
+            match line.split_once(" : ") {
+                Some((_, address)) => servers.push(address.to_owned()),
+                None => in_servers = false,
+            }
+        } else if let Some(rest) = line.strip_prefix("ServerAddresses : ") {
+            in_servers = rest.starts_with("<array>");
+        } else if let Some(rest) = line.strip_prefix("ServerPort : ") {
+            port = rest.parse().ok();
+        }
+    }
+    Some((servers, port))
 }
 
 #[cfg(target_os = "macos")]
@@ -1026,5 +1190,36 @@ mod tests {
         let refused = "add net ::/1: gateway utun6: Network is unreachable\n";
         assert!(!super::route_added(refused, "::/1", "utun6"));
         assert!(!super::route_added("", "::/1", "utun6"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn resolver_entries_read_back() {
+        let proxy = "<dictionary> {\n  ServerAddresses : <array> {\n    0 : 127.0.0.1\n  }\n  ServerPort : 53124\n  \
+                     SupplementalMatchDomains : <array> {\n    0 : example.com\n  }\n}\n";
+        assert_eq!(super::parse_dns_entry(proxy), Some((vec!["127.0.0.1".to_owned()], Some(53124))));
+        let tunnel = "<dictionary> {\n  ServerAddresses : <array> {\n    0 : 10.0.0.53\n    1 : 10.0.0.54\n  }\n}\n";
+        assert_eq!(super::parse_dns_entry(tunnel), Some((vec!["10.0.0.53".to_owned(), "10.0.0.54".to_owned()], None)));
+        assert_eq!(super::parse_dns_entry("  No such key\n"), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rewritten_entries_are_reported() {
+        let entry = super::Published {
+            key: "State:/Network/Service/x/DNS".into(),
+            what: "the DNS proxy's resolver entry",
+            servers: vec!["127.0.0.1".into()],
+            port: Some(53124),
+        };
+        assert_eq!(entry.compare(Some((vec!["127.0.0.1".into()], Some(53124)))), None);
+        // The HashiCorp Boundary client agent keeps the port.
+        let message = entry.compare(Some((vec!["100.101.171.200".into()], Some(53124)))).unwrap();
+        assert!(message.contains("100.101.171.200 port 53124 instead of 127.0.0.1 port 53124"), "{message}");
+        assert!(entry.compare(None).unwrap().contains("removed"));
+
+        let tunnel = super::Published { port: None, servers: vec!["10.0.0.53".into()], ..entry };
+        assert_eq!(tunnel.compare(Some((vec!["10.0.0.53".into()], Some(53)))), None, "53 is the default");
+        assert!(tunnel.compare(Some((vec!["10.0.0.53".into()], Some(5353)))).is_some());
     }
 }
