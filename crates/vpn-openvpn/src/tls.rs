@@ -29,7 +29,7 @@ pub struct TlsSetup {
 }
 
 pub fn setup(profile: &OpenVpnProfile, prompter: Arc<dyn Prompter>) -> anyhow::Result<TlsSetup> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(vpn_tls::p521::provider());
     let mut anchors = Vec::new();
     if let Some(pem) = &profile.ca_pem {
         for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {

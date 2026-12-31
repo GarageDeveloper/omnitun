@@ -83,7 +83,7 @@ sleep 2
 # each client must report.
 scenario() {
     n= opts= rct="--remote-cert-tls server" target= expect= server_log= data_cipher= duration=0 runs=1 timeout=30
-    password=alice-password refused= stock_refused=
+    password=alice-password ca=ca refused= stock_refused=
     cert="--cert /pki/client-rsa.pem --key /pki/client-rsa.key"
     pass="--auth-user-pass"
     case $1 in
@@ -126,6 +126,13 @@ scenario() {
     # A server certificate without serverAuth, accepted when the profile
     # does not ask for remote-cert-tls server.
     no-eku-unchecked) n=19 opts=$cert rct= ;;
+    # The CA, the server and the client all with this type of key.
+    p521) n=25 ca=ca-p521 opts="--cert /pki/client-p521.pem --key /pki/client-p521.key" ;;
+    p521-tls12)
+        n=26 ca=ca-p521 opts="--cert /pki/client-p521.pem --key /pki/client-p521.key"
+        server_log="Control Channel: TLSv1.2"
+        ;;
+    ed25519) n=27 ca=ca-ed25519 opts="--cert /pki/client-ed25519.pem --key /pki/client-ed25519.key" ;;
     # Through lossy.py; each connection meets other faults.
     lossy-udp) n=1 runs=8 opts=$cert ;;
     lossy-tls-crypt) n=8 runs=8 opts="$cert --tls-crypt /pki/tls-crypt.key" ;;
@@ -173,7 +180,7 @@ scenario() {
     # The engine gives up after 60 s: longer, to see its own verdict.
     case $1 in lossy-*) port=$((3000 + n)) timeout=70 ;; esac
     case $n in 2 | 21) proto=tcp ;; esac
-    opts="--remote 172.31.0.2 $port $proto --ca /pki/ca.pem $rct $opts"
+    opts="--remote 172.31.0.2 $port $proto --ca /pki/$ca.pem $rct $opts"
     target=${target:-10.8.$n.1}
     log=/var/log/openvpn/$(printf %02d "$n")-*.log
 }

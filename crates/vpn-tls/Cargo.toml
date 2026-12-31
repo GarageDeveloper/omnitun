@@ -10,6 +10,12 @@ vpn-core.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
 hex.workspace = true
+p521 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "pkcs8", "std"] }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 x509-parser = "0.18"
+zeroize = "1"
+
+[dev-dependencies]
+rcgen = "0.14.10"
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["ring", "std"] }

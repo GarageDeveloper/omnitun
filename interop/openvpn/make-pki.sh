@@ -7,7 +7,8 @@
 # ECDSA P-256 keys (EKU clientAuth), one from another CA, and the tls-auth
 # and tls-crypt static keys (plus a tls-crypt key the server does not
 # know), the tls-crypt-v2 server key and client keys: one with the default
-# metadata, one with the longest, and one wrapped for another server. The
+# metadata, one with the longest, and one wrapped for another server, and
+# a CA, a server and a client certificate for P-521 and for Ed25519. The
 # client keys are also written as PKCS#8, next to the certificate's
 # SHA-256: the interop client signs with them where the app uses the
 # Keychain.
@@ -30,8 +31,42 @@ chmod 644 v2-*.key
 '
 }
 
+# The same for certificates with other types of keys, each with its CA.
+other_certificates() {
+    [ -f "$here/pki/client-ed25519.sha256" ] && return
+    docker run --rm -v "$here/pki:/pki" -w /pki --entrypoint sh omnitun-interop-openvpn -c '
+set -e
+subj="/C=CH/O=omnitun interop"
+for type in p521 ed25519; do
+    case $type in
+    p521) newkey="-newkey ec -pkeyopt ec_paramgen_curve:P-521 -sha512" ;;
+    ed25519) newkey="-newkey ed25519" ;;
+    esac
+    openssl req -x509 $newkey -nodes -keyout "ca-$type.key" -out "ca-$type.pem" -days 3650 \
+        -subj "$subj/CN=omnitun interop $type CA" -addext basicConstraints=critical,CA:true \
+        -addext keyUsage=critical,keyCertSign,cRLSign 2>/dev/null
+    for side in server client; do
+        name=$side-$type
+        openssl req -new $newkey -nodes -keyout "$name.key" -subj "$subj/CN=$name" -out "$name.csr" 2>/dev/null
+        printf "%s\n" basicConstraints=CA:false keyUsage=critical,digitalSignature \
+            extendedKeyUsage=${side}Auth >"$name.ext"
+        openssl x509 -req -in "$name.csr" -CA "ca-$type.pem" -CAkey "ca-$type.key" -CAcreateserial \
+            $([ $type = p521 ] && echo -sha512) -days 1825 -extfile "$name.ext" -out "$name.pem" 2>/dev/null
+        rm "$name.csr" "$name.ext"
+    done
+    openssl pkcs8 -topk8 -nocrypt -in "client-$type.key" -outform der -out "client-$type.p8"
+    chmod 644 ./*-$type.*
+    rm -f "ca-$type.srl"
+    openssl x509 -in "client-$type.pem" -outform der | openssl dgst -sha256 -r | cut -d" " -f1 \
+        >"client-$type.sha256"
+    chmod 644 "client-$type.sha256"
+done
+'
+}
+
 if [ -f "$here/pki/tls-crypt-other.key" ]; then
     v2_keys
+    other_certificates
     exit
 fi
 rm -rf "$here/pki"
@@ -78,3 +113,4 @@ rm -f *.srl
 chmod 644 *
 '
 v2_keys
+other_certificates

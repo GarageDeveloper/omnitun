@@ -1,7 +1,8 @@
 //! TLS pieces shared by the engines: client certificates whose key stays
-//! with the user's client.
+//! with the user's client, and P-521.
 
 mod client_cert;
+pub mod p521;
 
 pub use client_cert::{RemoteCertificate, SignError};
 

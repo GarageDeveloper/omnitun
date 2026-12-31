@@ -227,6 +227,8 @@ mod macos {
             SignAlgorithm::RsaPssSha512 => Algorithm::RSASignatureMessagePSSSHA512,
             SignAlgorithm::EcdsaSha256 => Algorithm::ECDSASignatureMessageX962SHA256,
             SignAlgorithm::EcdsaSha384 => Algorithm::ECDSASignatureMessageX962SHA384,
+            SignAlgorithm::EcdsaSha512 => Algorithm::ECDSASignatureMessageX962SHA512,
+            SignAlgorithm::Ed25519 => anyhow::bail!("the Keychain does not sign with Ed25519 keys"),
         };
         key.create_signature(algorithm, data).map_err(|e| anyhow::anyhow!("the Keychain did not sign: {e}"))
     }
@@ -360,6 +362,55 @@ mod tests {
         .verify(data, &signature)
         .unwrap();
         assert!(super::macos::sign(&"00".repeat(32), SignAlgorithm::EcdsaSha256, data, Some(&keychains)).is_err());
+        drop(cleanup);
+    }
+
+    /// `keychain_identity_signs` with a P-521 key, which only OpenSSL made.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn keychain_p521_identity_signs() {
+        use rustls::pki_types::alg_id;
+        use security_framework::os::macos::import_export::ImportOptions;
+        use security_framework::os::macos::keychain::CreateOptions;
+        use vpn_core::SignAlgorithm;
+        use x509_parser::prelude::FromDer;
+
+        let dir = std::env::temp_dir().join(format!("omnitun-keychain-p521-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.keychain-db");
+        let mut keychain = CreateOptions::new().password("test").create(&path).unwrap();
+        keychain.unlock(Some("test")).unwrap();
+        let cleanup = scopeguard(&path);
+        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../vpn-tls/tests/data/p521-leaf");
+        let status = std::process::Command::new("/usr/bin/openssl")
+            .args(["pkcs12", "-export", "-inkey", &format!("{data}.key"), "-in", &format!("{data}.pem")])
+            .args(["-passout", "pass:test", "-out"])
+            .arg(dir.join("leaf.p12"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        ImportOptions::new()
+            .filename("leaf.p12")
+            .passphrase("test")
+            .keychain(&keychain)
+            .no_access_control(true)
+            .import(&std::fs::read(dir.join("leaf.p12")).unwrap())
+            .unwrap();
+        let keychains = [keychain];
+        let identity = super::describe(&super::macos::identities(Some(&keychains)).unwrap()[0].0).unwrap();
+        let signature =
+            super::macos::sign(&identity.sha256, SignAlgorithm::EcdsaSha512, b"data", Some(&keychains)).unwrap();
+        let (_, pem) = x509_parser::pem::parse_x509_pem(&std::fs::read(format!("{data}.pem")).unwrap()).unwrap();
+        let (_, parsed) = x509_parser::prelude::X509Certificate::from_der(&pem.contents).unwrap();
+        let verify = vpn_tls::p521::provider()
+            .signature_verification_algorithms
+            .all
+            .iter()
+            .find(|a| (a.public_key_alg_id(), a.signature_alg_id()) == (alg_id::ECDSA_P521, alg_id::ECDSA_SHA512))
+            .copied()
+            .unwrap();
+        verify.verify_signature(&parsed.public_key().subject_public_key.data, b"data", &signature).unwrap();
         drop(cleanup);
     }
 

@@ -126,7 +126,7 @@ fn client_config(
     prompter: Option<Arc<dyn Prompter>>,
     sign_error: SignError,
 ) -> anyhow::Result<(ClientConfig, Vec<String>)> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(vpn_tls::p521::provider());
 
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());

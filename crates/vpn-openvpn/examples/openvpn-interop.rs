@@ -104,6 +104,17 @@ fn sign(request: &vpn_core::SignRequest) -> anyhow::Result<String> {
         SignAlgorithm::RsaPssSha512 => rsa(&signature::RSA_PSS_SHA512)?,
         SignAlgorithm::EcdsaSha256 => ecdsa(&signature::ECDSA_P256_SHA256_ASN1_SIGNING)?,
         SignAlgorithm::EcdsaSha384 => ecdsa(&signature::ECDSA_P384_SHA384_ASN1_SIGNING)?,
+        SignAlgorithm::EcdsaSha512 => {
+            let key = rustls::pki_types::PrivateKeyDer::Pkcs8(key.as_slice().into());
+            let key = vpn_tls::p521::signing_key(&key).context("not a P-521 key")?;
+            let scheme = rustls::SignatureScheme::ECDSA_NISTP521_SHA512;
+            key.choose_scheme(&[scheme]).context("no P-521 signature")?.sign(&data)?
+        }
+        SignAlgorithm::Ed25519 => signature::Ed25519KeyPair::from_pkcs8_maybe_unchecked(&key)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .sign(&data)
+            .as_ref()
+            .to_vec(),
     };
     Ok(hex::encode(signature))
 }

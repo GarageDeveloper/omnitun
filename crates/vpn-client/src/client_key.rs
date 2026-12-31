@@ -12,6 +12,14 @@ use rustls::sign::{CertifiedKey, SigningKey};
 use vpn_core::{Profile, ProtocolConfig, SignAlgorithm};
 use zeroize::Zeroizing;
 
+/// Refuses the types nothing here signs with.
+pub fn signing_key(key: &PrivateKeyDer<'_>) -> anyhow::Result<Arc<dyn SigningKey>> {
+    vpn_tls::p521::signing_key(key).or_else(|| rustls::crypto::ring::sign::any_supported_type(key).ok()).context(
+        "this type of client key is not supported: it must be RSA (2048 to 4096 bits), ECDSA P-256, P-384 or \
+         P-521, or Ed25519",
+    )
+}
+
 #[derive(Clone)]
 pub enum ClientKey {
     /// In the user's Keychain.
@@ -66,7 +74,7 @@ impl ClientKey {
         let leaf = chain.first().context("the client certificate file holds no certificate")?;
         let sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(leaf));
         let key = PrivateKeyDer::from_pem_slice(key.as_bytes()).context("invalid client key")?;
-        let key = rustls::crypto::ring::sign::any_supported_type(&key).context("unsupported client key")?;
+        let key = signing_key(&key)?;
         match CertifiedKey::new(chain, key.clone()).keys_match() {
             Ok(()) | Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown)) => {}
             Err(_) => bail!("the client key does not belong to the client certificate"),
@@ -97,6 +105,8 @@ impl ClientKey {
             SignAlgorithm::RsaPssSha512 => SignatureScheme::RSA_PSS_SHA512,
             SignAlgorithm::EcdsaSha256 => SignatureScheme::ECDSA_NISTP256_SHA256,
             SignAlgorithm::EcdsaSha384 => SignatureScheme::ECDSA_NISTP384_SHA384,
+            SignAlgorithm::EcdsaSha512 => SignatureScheme::ECDSA_NISTP521_SHA512,
+            SignAlgorithm::Ed25519 => SignatureScheme::ED25519,
         };
         let signer = key.choose_scheme(&[scheme]).with_context(|| format!("the client key cannot sign {scheme:?}"))?;
         signer.sign(data).map_err(|e| anyhow::anyhow!("cannot sign with the client key: {e}"))
@@ -111,6 +121,39 @@ mod tests {
         let key = rcgen::KeyPair::generate().unwrap();
         let cert = rcgen::CertificateParams::new(vec!["alice".into()]).unwrap().self_signed(&key).unwrap();
         (cert.pem(), key.serialize_pem())
+    }
+
+    #[test]
+    fn p521_and_ed25519_keys_sign() {
+        use rustls::pki_types::alg_id;
+        let p521 = (
+            include_str!("../../vpn-tls/tests/data/p521-leaf.pem").to_owned(),
+            include_str!("../../vpn-tls/tests/data/p521-leaf.key").to_owned(),
+        );
+        let ed25519 = {
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+            let cert = rcgen::CertificateParams::new(vec!["alice".into()]).unwrap().self_signed(&key).unwrap();
+            (cert.pem(), key.serialize_pem())
+        };
+        for ((cert, key), algorithm, ids) in [
+            (p521, SignAlgorithm::EcdsaSha512, (alg_id::ECDSA_P521, alg_id::ECDSA_SHA512)),
+            (ed25519, SignAlgorithm::Ed25519, (alg_id::ED25519, alg_id::ED25519)),
+        ] {
+            let key = ClientKey::take(&mut profile(&cert, &key)).unwrap().unwrap();
+            let signature = key.sign(algorithm, b"data").unwrap();
+            assert!(key.sign(SignAlgorithm::EcdsaSha256, b"data").is_err());
+            let der = CertificateDer::from_pem_slice(cert.as_bytes()).unwrap();
+            use x509_parser::prelude::FromDer;
+            let (_, parsed) = x509_parser::prelude::X509Certificate::from_der(&der).unwrap();
+            let verify = vpn_tls::p521::provider()
+                .signature_verification_algorithms
+                .all
+                .iter()
+                .find(|a| (a.public_key_alg_id(), a.signature_alg_id()) == ids)
+                .copied()
+                .unwrap();
+            verify.verify_signature(&parsed.public_key().subject_public_key.data, b"data", &signature).unwrap();
+        }
     }
 
     fn profile(cert: &str, key: &str) -> Profile {

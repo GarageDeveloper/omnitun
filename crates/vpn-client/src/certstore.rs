@@ -93,6 +93,8 @@ fn sign_with(sha256: &str, algorithm: SignAlgorithm, data: &[u8], acquire: u32) 
         SignAlgorithm::RsaPssSha512 => (&digest::SHA512, "SHA512", CALG_SHA_512, Padding::Pss),
         SignAlgorithm::EcdsaSha256 => (&digest::SHA256, "SHA256", CALG_SHA_256, Padding::None),
         SignAlgorithm::EcdsaSha384 => (&digest::SHA384, "SHA384", CALG_SHA_384, Padding::None),
+        SignAlgorithm::EcdsaSha512 => (&digest::SHA512, "SHA512", CALG_SHA_512, Padding::None),
+        SignAlgorithm::Ed25519 => bail!("the Windows certificate store does not sign with Ed25519 keys"),
     };
     let hashed = digest::digest(hash, data);
     let hashed = hashed.as_ref();
