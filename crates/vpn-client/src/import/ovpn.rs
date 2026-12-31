@@ -677,6 +677,7 @@ fn private_key(text: &str) -> anyhow::Result<String> {
     );
     let key = PrivateKeyDer::from_pem_slice(text.as_bytes())
         .map_err(|_| anyhow::anyhow!("key: no private key in PEM format"))?;
+    crate::client_key::signing_key(&key).context("key")?;
     let label = match &key {
         PrivateKeyDer::Pkcs1(_) => "RSA PRIVATE KEY",
         PrivateKeyDer::Sec1(_) => "EC PRIVATE KEY",
@@ -1052,6 +1053,21 @@ pub(super) mod tests {
         assert!(tokens("x \"open").is_err());
         assert_eq!(free_name("a", &["a".into(), "a 2".into()]), "a 3");
         assert_eq!(free_name(&"x".repeat(64), &["x".repeat(64)]).len(), 64);
+    }
+
+    #[test]
+    fn key_types() {
+        for key in [
+            include_str!("../../../vpn-tls/tests/data/p521-leaf.key").to_owned(),
+            include_str!("../../../vpn-tls/tests/data/p521-leaf-sec1.key").to_owned(),
+            rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap().serialize_pem(),
+        ] {
+            private_key(&key).unwrap();
+        }
+        // openssl ecparam -name secp256k1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt
+        let secp256k1 = include_str!("../../tests/data/secp256k1.key");
+        let refused = format!("{:#}", private_key(secp256k1).unwrap_err());
+        assert!(refused.contains("not supported") && refused.contains("P-521"), "{refused}");
     }
 
     #[test]

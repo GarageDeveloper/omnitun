@@ -60,10 +60,25 @@ fn answer_for(request: &Message, truncated: bool) -> Message {
     response
 }
 
+/// A UDP socket and a TCP listener on one port. Windows gives out UDP
+/// ports in order, and refuses for TCP those it reserves, 200 in a row on
+/// GitHub's runners (`netsh int ipv4 show excludedportrange tcp`): try far
+/// more than that.
+async fn bind() -> (UdpSocket, TcpListener) {
+    let mut refused = None;
+    for _ in 0..1000 {
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        match TcpListener::bind(udp.local_addr().unwrap()).await {
+            Ok(tcp) => return (udp, tcp),
+            Err(e) => refused = Some(e),
+        }
+    }
+    panic!("no port free for both UDP and TCP: {refused:?}");
+}
+
 async fn upstream(behaviour: Behaviour) -> Upstream1 {
-    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let (udp, tcp) = bind().await;
     let addr = udp.local_addr().unwrap();
-    let tcp = TcpListener::bind(addr).await.unwrap();
     let queries = Arc::new(AtomicUsize::new(0));
     let count = queries.clone();
     tokio::spawn(async move {
@@ -317,8 +332,7 @@ fn chains_are_bounded() {
 #[tokio::test]
 async fn the_process_end_to_end() {
     let upstream = upstream(Behaviour::Truncating).await;
-    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let tcp = TcpListener::bind(udp.local_addr().unwrap()).await.unwrap();
+    let (udp, tcp) = bind().await;
     let listen = udp.local_addr().unwrap();
     let (daemon, proxy_side) = tokio::io::duplex(64 * 1024);
     let proxy = tokio::spawn(run(proxy_side, udp, tcp));

@@ -98,6 +98,7 @@ fn sign(request: &vpn_core::SignRequest) -> anyhow::Result<String> {
         SignAlgorithm::RsaPssSha512 => rsa(&signature::RSA_PSS_SHA512)?,
         SignAlgorithm::EcdsaSha256 => ecdsa(&signature::ECDSA_P256_SHA256_ASN1_SIGNING)?,
         SignAlgorithm::EcdsaSha384 => ecdsa(&signature::ECDSA_P384_SHA384_ASN1_SIGNING)?,
+        other @ (SignAlgorithm::EcdsaSha512 | SignAlgorithm::Ed25519) => anyhow::bail!("unexpected {other:?}"),
     };
     Ok(hex::encode(signature))
 }

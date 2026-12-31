@@ -42,6 +42,24 @@ esp = ["3des-sha1"]
 legacy_algorithms = true
 
 [[profile]]
+name = "v2-ecp384"
+protocol = "ipsec"
+gateway = "172.30.0.2"
+local_id = "psk@omnitun.test"
+remote_id = "gw.omnitun.test"
+ike = ["aes256gcm16-prfsha384-ecp384"]
+esp = ["aes256gcm16"]
+
+[[profile]]
+name = "v2-ecp521"
+protocol = "ipsec"
+gateway = "172.30.0.2"
+local_id = "psk@omnitun.test"
+remote_id = "gw.omnitun.test"
+ike = ["aes256gcm16-prfsha512-ecp521"]
+esp = ["aes256gcm16"]
+
+[[profile]]
 name = "v2-eap"
 protocol = "ipsec"
 gateway = "172.30.0.2"

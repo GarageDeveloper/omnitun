@@ -50,6 +50,9 @@ pub enum SignAlgorithm {
     RsaPssSha512,
     EcdsaSha256,
     EcdsaSha384,
+    /// With a P-521 key.
+    EcdsaSha512,
+    Ed25519,
 }
 
 /// Whether `data` is what an IKEv2 initiator signs (RFC 7296 §2.15): its

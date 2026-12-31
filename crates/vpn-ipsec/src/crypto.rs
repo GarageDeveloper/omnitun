@@ -638,13 +638,13 @@ enum DhSecret {
 /// A NIST curve key pair; the public value is `x || y` (RFC 5903 §7).
 macro_rules! ecp_generate {
     ($curve:ident, $len:expr) => {{
-        use $curve::elliptic_curve::sec1::ToEncodedPoint;
+        use $curve::elliptic_curve::sec1::ToSec1Point;
         let secret = loop {
             if let Ok(k) = $curve::SecretKey::from_slice(&Zeroizing::new(random_bytes($len))) {
                 break k;
             }
         };
-        let point = secret.public_key().to_encoded_point(false);
+        let point = secret.public_key().to_sec1_point(false);
         let public = point.as_bytes()[1..].to_vec();
         (secret, public)
     }};
@@ -653,16 +653,11 @@ macro_rules! ecp_generate {
 /// The shared secret is the x coordinate (RFC 5903 §7).
 macro_rules! ecp_shared {
     ($curve:ident, $len:expr, $secret:expr, $peer:expr) => {{
-        use $curve::elliptic_curve::sec1::FromEncodedPoint;
         let peer: &[u8] = $peer;
         ensure!(peer.len() == 2 * $len, "bad {} public value length", stringify!($curve));
-        let point = $curve::EncodedPoint::from_affine_coordinates(
-            GenericArray::from_slice(&peer[..$len]),
-            GenericArray::from_slice(&peer[$len..]),
-            false,
-        );
-        let public: $curve::PublicKey = Option::from($curve::PublicKey::from_encoded_point(&point))
-            .with_context(|| format!("{} public value is not on the curve", stringify!($curve)))?;
+        // 4: an uncompressed SEC1 point.
+        let public = $curve::PublicKey::from_sec1_bytes(&[&[4], peer].concat())
+            .map_err(|_| anyhow::anyhow!("{} public value is not on the curve", stringify!($curve)))?;
         let shared = $curve::ecdh::diffie_hellman($secret.to_nonzero_scalar(), public.as_affine());
         Ok(shared.raw_secret_bytes().to_vec())
     }};
@@ -859,6 +854,44 @@ mod tests {
     fn hmac_sha1_rfc2202_case2() {
         let out = PrfAlg::HmacSha1.compute(b"Jefe", &[b"what do ya want for nothing?"]);
         assert_eq!(hex::encode(out), "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79");
+    }
+
+    /// Secrets that OpenSSL derived from the same keys, and both sides of
+    /// an exchange. A point off the curve is refused.
+    #[test]
+    fn ecp_groups() {
+        let hex = |s: &str| hex::decode(s).unwrap();
+        for (group, secret, peer, shared) in [
+            (
+                DhGroup::Ecp256,
+                DhSecret::Ecp256(p256::SecretKey::from_slice(&hex("b850adcd182621d15a6ebf0a418d62ac0ea52f12c6b1b763e09deca2dcdc53bc")).unwrap()),
+                "f12ca7cdfe021f1f2bcf08f30b4969ed0e8ec14872d76e473b77adf3c44fbf6c095eef21c233d1a9cff51471c11a6bdd4c3a1e39e25004a7b3d793756cb71ab3",
+                "de252ecb4fc6842e19cb6b9bfd3a23c31d7e1c79d19d833d8f7620af2621e487",
+            ),
+            (
+                DhGroup::Ecp384,
+                DhSecret::Ecp384(p384::SecretKey::from_slice(&hex("efedadf50a44a20729b1d4da2c351d520cb4bb61a6d8162e3095ef8e0904339761c1489d5b4cdb67646e0a9b6fac6507")).unwrap()),
+                "ed333cffb3180f3a754e7ceed6004fe6179ee93cf5e25aa650e644211b86830ff9cfa9db164c60672e3e9d6574b615baf8b0fb79d3e6f53f94cc77eaff3c30f527a28ef03f94733cf9644d64186a01454c45b35800de7dfb0a347a4e97ba0054",
+                "907504097fdeaacdc3fd689122fe86ba44af40aeacea20cad85ee5f7856ad2790d7733f6cba5d78ba1246d998de3d9e2",
+            ),
+            (
+                DhGroup::Ecp521,
+                DhSecret::Ecp521(p521::SecretKey::from_slice(&hex("00fdb50d15902abdaadbfc9d5d482f2721cc1caa173f272d83dc5c5fbbf1343b46f7fe79abd04ea6b6372d76f3feb8092b7edc6c650ba24681ccb6df14805e1c61ca")).unwrap()),
+                "010cd0f647430e716f32f8c3e877ac969878f56a91192cd07f8db501b101507a1a0da6c38f1c4bde2ba9766bc253bbab74f70abd34fa2c04a1e3373f95bb665d06b0006e076e97bea6ac93db50597e28af1db663c46ce39598939cdae75d823e01e2d4c19dba8850123ca190b1326f93afbf31cbe6ca2b61599d016c2960e7c4d5ee3ae0",
+                "0168399f71881c028b7f8cb586bcf0f807ac4276f7fdf1a402d773f613d719423fbcdcea5ee3b3933ebb59ee2eb188d97d887fb8be765e7f1c4e8e5ed1f779147af4",
+            ),
+        ] {
+            let ours = KeyExchange { group, secret, public: Vec::new() };
+            assert_eq!(hex::encode(ours.shared_secret(&hex(peer)).unwrap()), shared, "{group:?}");
+            let mut off_curve = hex(peer);
+            *off_curve.last_mut().unwrap() ^= 1;
+            assert!(ours.shared_secret(&off_curve).is_err());
+            assert!(ours.shared_secret(&hex(peer)[1..]).is_err());
+
+            let (a, b) = (KeyExchange::generate(group).unwrap(), KeyExchange::generate(group).unwrap());
+            assert_eq!(a.public.len(), hex(peer).len());
+            assert_eq!(a.shared_secret(&b.public).unwrap(), b.shared_secret(&a.public).unwrap());
+        }
     }
 
     #[test]

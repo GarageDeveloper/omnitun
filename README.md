@@ -253,7 +253,7 @@ and the service keeps them: each engine gets its packets over a pipe.
 | `vpn-openvpn` | OpenVPN client (TLS mode, `dev tun`): TLS control channel (tls-auth, tls-crypt, tls-crypt-v2), AES-GCM / ChaCha20-Poly1305 data channel, renegotiation |
 | `vpn-l2tp` | L2TP over IPsec (RFC 3193): transport mode IPsec SA, L2TP tunnel and session, PPP (PAP, CHAP, MS-CHAPv2, IPCP) |
 | `vpn-wireguard` | WireGuard client (one peer) on boringtun |
-| `vpn-tls` | Client certificates whose key stays with the user (the client signs), shared by the TLS engines |
+| `vpn-tls` | Client certificates whose key stays with the user (the client signs) and P-521, shared by the TLS engines |
 | `daemon` → `omnitund` | Privileged service (root, or SYSTEM as a Windows service): sessions, reconnection, conflicts, tunnel interfaces, routes and DNS; no protocol code |
 | `engine` → `omnitun-engine` | One connection attempt (TLS, SAML, IKE, ESP…), started by the daemon as the `_omnitun` user in a sandbox; on Windows as LocalService with a restricted token, at low integrity, in a job object |
 | `vpn-client` | Shared user side: profiles, Keychain or Credential Manager, talking to the daemon, imports |
@@ -322,6 +322,10 @@ Each has a README.
   PSK, anyone holding the PSK can capture MSCHAPv2 answers: prefer the
   gateway's certificate.
 - Certificates: no revocation check (CRL, OCSP).
+- Client keys: RSA (2048 to 4096 bits), ECDSA P-256, P-384 and P-521, and
+  Ed25519; for IKEv2, RSA, P-256 and P-384 only. The macOS Keychain and the
+  Windows certificate store do not sign with Ed25519: keep the key in the
+  profile.
 - Fortinet SSL VPN: no DTLS, no host check. During a browser (SAML)
   login, up to 5 minutes, a web page open in the browser could send the
   local listener a session of another account; finish the login without

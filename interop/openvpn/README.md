@@ -48,6 +48,8 @@ port 2000+N and its tun address 10.8.N.1 answers ping.
 | 22-tls-crypt-v2-cookie | `tls-crypt-v2-force-cookie` | `force-cookie`: clients that cannot send the key again are ignored |
 | 23-tls-crypt-v2-reneg | `tls-crypt-v2-reneg` | `tls-crypt-v2` with a renegotiation every 60 s, as `reneg` |
 | 24-lossy-reneg | `lossy-reneg` | `reneg` with faults on the control packets |
+| 25, 26 | `p521`, `p521-tls12` | A CA, a server and a client with P-521 keys, with TLS 1.3 then 1.2 |
+| 27-ed25519 | `ed25519` | The same with Ed25519 keys |
 
 The `lossy-*` scenarios go through `lossy.py`, which drops (15%), repeats
 (10%) or delays (20%) control packets both ways, on port 3000+N for
@@ -82,8 +84,10 @@ the key.
 git): a CA, the server certificate (EKU serverAuth), one without extended
 key usage, RSA and ECDSA P-256 client certificates (EKU clientAuth), one
 from another CA, the tls-auth and tls-crypt keys, a second tls-crypt
-key, and the tls-crypt-v2 server and client keys. A server certificate with EKU clientAuth alone would not test
-`remote-cert-tls`: OpenSSL already refuses it for a TLS server.
+key, the tls-crypt-v2 server and client keys, and a CA, a server and a
+client certificate for P-521 and for Ed25519. A server certificate with EKU
+clientAuth alone would not test `remote-cert-tls`: OpenSSL already refuses
+it for a TLS server.
 
 Logs of failed scenarios are left in `last-<name>.log` (client, then the
 server's lines for that scenario), all the servers' in `last-server.log`.

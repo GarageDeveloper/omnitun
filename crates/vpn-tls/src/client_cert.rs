@@ -10,7 +10,10 @@ use rustls::pki_types::CertificateDer;
 use rustls::sign::{CertifiedKey, Signer, SigningKey};
 use rustls::{SignatureAlgorithm, SignatureScheme};
 use vpn_core::{Prompt, Prompter, SignAlgorithm, SignRequest};
-use x509_parser::oid_registry::{OID_EC_P256, OID_KEY_TYPE_EC_PUBLIC_KEY, OID_NIST_EC_P384, OID_PKCS1_RSAENCRYPTION};
+use x509_parser::oid_registry::{
+    OID_EC_P256, OID_KEY_TYPE_EC_PUBLIC_KEY, OID_NIST_EC_P384, OID_NIST_EC_P521, OID_PKCS1_RSAENCRYPTION,
+    OID_SIG_ED25519,
+};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 /// The last signature that failed, reported instead of the TLS error.
@@ -21,6 +24,8 @@ enum KeyKind {
     Rsa,
     P256,
     P384,
+    P521,
+    Ed25519,
 }
 
 /// Schemes we offer, preferred first; TLS 1.3 leaves only PSS for RSA.
@@ -52,7 +57,9 @@ impl RemoteCertificate {
             (alg, _) if *alg == OID_PKCS1_RSAENCRYPTION => KeyKind::Rsa,
             (alg, Some(c)) if *alg == OID_KEY_TYPE_EC_PUBLIC_KEY && c == OID_EC_P256 => KeyKind::P256,
             (alg, Some(c)) if *alg == OID_KEY_TYPE_EC_PUBLIC_KEY && c == OID_NIST_EC_P384 => KeyKind::P384,
-            _ => bail!("the client certificate's key must be RSA, ECDSA P-256 or P-384"),
+            (alg, Some(c)) if *alg == OID_KEY_TYPE_EC_PUBLIC_KEY && c == OID_NIST_EC_P521 => KeyKind::P521,
+            (alg, _) if *alg == OID_SIG_ED25519 => KeyKind::Ed25519,
+            _ => bail!("the client certificate's key must be RSA, ECDSA P-256, P-384 or P-521, or Ed25519"),
         };
         let sha256 = crate::sha256_hex(leaf);
         let key = RemoteKey { kind, sha256, prompter, error };
@@ -95,6 +102,8 @@ impl SigningKey for RemoteKey {
             KeyKind::Rsa => RSA_SCHEMES.into_iter().find(|(s, _)| offered.contains(s))?,
             KeyKind::P256 => (SignatureScheme::ECDSA_NISTP256_SHA256, SignAlgorithm::EcdsaSha256),
             KeyKind::P384 => (SignatureScheme::ECDSA_NISTP384_SHA384, SignAlgorithm::EcdsaSha384),
+            KeyKind::P521 => (SignatureScheme::ECDSA_NISTP521_SHA512, SignAlgorithm::EcdsaSha512),
+            KeyKind::Ed25519 => (SignatureScheme::ED25519, SignAlgorithm::Ed25519),
         };
         if !offered.contains(&scheme) {
             return None;
@@ -111,7 +120,8 @@ impl SigningKey for RemoteKey {
     fn algorithm(&self) -> SignatureAlgorithm {
         match self.kind {
             KeyKind::Rsa => SignatureAlgorithm::RSA,
-            KeyKind::P256 | KeyKind::P384 => SignatureAlgorithm::ECDSA,
+            KeyKind::P256 | KeyKind::P384 | KeyKind::P521 => SignatureAlgorithm::ECDSA,
+            KeyKind::Ed25519 => SignatureAlgorithm::ED25519,
         }
     }
 }

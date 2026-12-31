@@ -313,6 +313,30 @@ verify_x509_name = { name = "other.omnitun.test", kind = "name" }
 
 # Control packets lost, repeated and out of order (lossy.py).
 [[profile]]
+name = "p521"
+protocol = "openvpn"
+remotes = [{ host = "172.31.0.2", port = 2025, transport = "udp" }]
+ca_pem = """@pki:ca-p521.pem@"""
+client_certificate = "@pki:client-p521.sha256@"
+client_chain_pem = """@pki:client-p521.pem@"""
+
+[[profile]]
+name = "p521-tls12"
+protocol = "openvpn"
+remotes = [{ host = "172.31.0.2", port = 2026, transport = "udp" }]
+ca_pem = """@pki:ca-p521.pem@"""
+client_certificate = "@pki:client-p521.sha256@"
+client_chain_pem = """@pki:client-p521.pem@"""
+
+[[profile]]
+name = "ed25519"
+protocol = "openvpn"
+remotes = [{ host = "172.31.0.2", port = 2027, transport = "udp" }]
+ca_pem = """@pki:ca-ed25519.pem@"""
+client_certificate = "@pki:client-ed25519.sha256@"
+client_chain_pem = """@pki:client-ed25519.pem@"""
+
+[[profile]]
 name = "lossy-udp"
 protocol = "openvpn"
 remotes = [{ host = "172.31.0.2", port = 3001, transport = "udp" }]
