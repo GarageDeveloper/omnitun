@@ -313,6 +313,8 @@
 "Control Channel" = "Canal de contrôle";
 "Static Key" = "Clé statique";
 "OpenVPN static key" = "Clé statique OpenVPN";
+"Client Key" = "Clé du client";
+"tls-crypt-v2 client key" = "Clé client tls-crypt-v2";
 "Key Direction" = "Sens de la clé";
 "Both directions" = "Les deux sens";
 "HMAC Digest" = "Condensat HMAC";
@@ -325,6 +327,7 @@
 "A one-time code asked with the password (static-challenge)." = "Un code à usage unique demandé avec le mot de passe (static-challenge).";
 "Show the code while it is typed" = "Afficher le code pendant la saisie";
 "This file is not an OpenVPN static key." = "Ce fichier n’est pas une clé statique OpenVPN.";
+"This file is not a tls-crypt-v2 client key." = "Ce fichier n’est pas une clé client tls-crypt-v2.";
 "Viscosity Connections Found" = "Connexions Viscosity trouvées";
 "No Viscosity connection on this Mac." = "Aucune connexion Viscosity sur ce Mac.";
 "Cannot be imported: %@" = "Import impossible : %@";

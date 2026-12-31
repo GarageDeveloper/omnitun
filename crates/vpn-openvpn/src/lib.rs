@@ -1,8 +1,8 @@
 //! OpenVPN engine: a client in TLS mode with `dev tun` and pulled
-//! options, compatible with OpenVPN 2.4 to 2.6 servers.
+//! options, compatible with OpenVPN 2.4 to 2.7 servers.
 //!
-//! The control channel (TLS, optionally wrapped by `tls-auth` or
-//! `tls-crypt`) authenticates both sides and exchanges key material
+//! The control channel (TLS, optionally wrapped by `tls-auth`,
+//! `tls-crypt` or `tls-crypt-v2`) authenticates both sides and exchanges key material
 //! (key method 2); the server then pushes the tunnel settings and the
 //! data channel cipher, one of AES-GCM or ChaCha20-Poly1305. Keys are
 //! derived with the OpenVPN PRF, or the TLS exporter when the server
@@ -18,7 +18,7 @@
 //! - Packets are never compressed; the compression framing a server
 //!   expects is kept, and compressed packets from it are dropped
 //!   (VORACLE).
-//! - No CBC data channel, no static-key mode, no `tls-crypt-v2` yet.
+//! - No CBC data channel, no static-key mode.
 //! - A client certificate's key stays with the user's client, which signs
 //!   the TLS handshake for the engine (see `vpn_tls`).
 //!

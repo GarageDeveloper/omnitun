@@ -12,7 +12,10 @@ use base64::Engine as _;
 use ipnet::Ipv4Net;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use vpn_core::openvpn::{MAX_REMOTES, OPENVPN_CIPHERS, OPENVPN_DIGESTS, parse_static_key};
+use vpn_core::openvpn::{
+    MAX_REMOTES, OPENVPN_CIPHERS, OPENVPN_DIGESTS, TLS_CRYPT_V2_BEGIN, TLS_CRYPT_V2_END, TlsCryptV2Key,
+    parse_static_key,
+};
 use vpn_core::{
     Compression, ControlChannel, OpenVpnProfile, OpenVpnRemote, Profile, ProfileFile, ProtocolConfig, StaticChallenge,
     Transport, X509NameCheck, X509NameKind,
@@ -25,7 +28,7 @@ pub const MAX_SIZE: u64 = 1024 * 1024;
 
 /// Converts the OpenVPN configuration at `path` into a profile named after
 /// the file, renamed if the name is among `existing`. Refuses what this
-/// client cannot do (`dev tap`, static keys, `tls-crypt-v2`).
+/// client cannot do (`dev tap`, static keys).
 pub fn openvpn(path: &Path, existing: &[String]) -> anyhow::Result<Imported> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
@@ -273,6 +276,11 @@ fn convert(config: &Config, text: &str, notes: &mut Vec<String>) -> anyhow::Resu
                 for r in inner.all("remote") {
                     remotes.push(remote(&r.args, port, proto)?);
                 }
+                // Its key would be missing, and nothing would answer.
+                ensure!(
+                    !inner.has("tls-crypt-v2"),
+                    "tls-crypt-v2 inside <connection> is not supported: only one key for all the servers is"
+                );
                 if inner.directives.iter().any(|d| !matches!(d.name.as_str(), "remote" | "port" | "proto")) {
                     notes.push(
                         "options inside <connection> blocks other than remote, port and proto are ignored".into(),
@@ -414,9 +422,9 @@ fn convert(config: &Config, text: &str, notes: &mut Vec<String>) -> anyhow::Resu
     // The control channel.
     let tls_auth = config.last("tls-auth");
     let tls_crypt = config.last("tls-crypt");
-    let (control_channel, static_key, key_direction) = match (tls_auth, tls_crypt) {
-        (Some(_), Some(_)) => bail!("tls-auth and tls-crypt cannot be used together"),
-        (Some(d), None) => {
+    let tls_crypt_v2 = config.last("tls-crypt-v2");
+    let (control_channel, static_key, key_direction) = match (tls_auth, tls_crypt, tls_crypt_v2) {
+        (Some(d), None, None) => {
             let key = static_key(&config.contents(d)?, "tls-auth")?;
             // `tls-auth [inline] 1` may come before its block.
             let inline_direction = config.all("tls-auth").filter_map(|d| d.args.get(1)).last();
@@ -430,8 +438,10 @@ fn convert(config: &Config, text: &str, notes: &mut Vec<String>) -> anyhow::Resu
             };
             (ControlChannel::TlsAuth, Some(key), direction)
         }
-        (None, Some(d)) => (ControlChannel::TlsCrypt, Some(static_key(&config.contents(d)?, "tls-crypt")?), None),
-        (None, None) => (ControlChannel::None, None, None),
+        (None, Some(d), None) => (ControlChannel::TlsCrypt, Some(static_key(&config.contents(d)?, "tls-crypt")?), None),
+        (None, None, Some(d)) => (ControlChannel::TlsCryptV2, Some(tls_crypt_v2_key(&config.contents(d)?)?), None),
+        (None, None, None) => (ControlChannel::None, None, None),
+        _ => bail!("tls-auth, tls-crypt and tls-crypt-v2 cannot be used together"),
     };
     let auth_digest = match config.last("auth").and_then(|d| d.args.first()) {
         None => "SHA1".to_owned(),
@@ -620,9 +630,6 @@ fn refuse_unsupported(config: &Config) -> anyhow::Result<()> {
     if config.has("secret") {
         bail!("static key mode (secret) is not supported: the server must use TLS (ca, cert, key)");
     }
-    if config.has("tls-crypt-v2") {
-        bail!("tls-crypt-v2 is not supported yet");
-    }
     if config.has("server") || config.has("tls-server") || config.last("mode").is_some_and(|d| d.args == ["server"]) {
         bail!("this is a server configuration, not a client one");
     }
@@ -698,6 +705,14 @@ fn static_key(text: &str, option: &str) -> anyhow::Result<String> {
     Ok(format!("{}-----END OpenVPN Static key V1-----\n", &text[start..end]))
 }
 
+/// The `OpenVPN tls-crypt-v2 client key` block alone.
+fn tls_crypt_v2_key(text: &str) -> anyhow::Result<String> {
+    TlsCryptV2Key::parse(text).context("tls-crypt-v2: invalid key")?;
+    let start = text.find(TLS_CRYPT_V2_BEGIN).expect("checked");
+    let end = start + text[start..].find(TLS_CRYPT_V2_END).expect("checked");
+    Ok(format!("{}{TLS_CRYPT_V2_END}\n", &text[start..end]))
+}
+
 fn compression(config: &Config, notes: &mut Vec<String>) -> anyhow::Result<Compression> {
     // The last of comp-lzo and compress wins.
     let Some(d) = config.directives.iter().rev().find(|d| d.name == "comp-lzo" || d.name == "compress") else {
@@ -765,6 +780,9 @@ pub(super) mod tests {
         00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\n\
         00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\n\
         -----END OpenVPN Static key V1-----\n";
+
+    /// Made by `openvpn --genkey tls-crypt-v2-client` (2.6), a test key.
+    const V2_KEY: &str = include_str!("../../tests/data/tls-crypt-v2-client.key");
 
     /// A CA certificate, for other importers' tests.
     pub(in crate::import) fn ca_pem() -> String {
@@ -934,6 +952,21 @@ pub(super) mod tests {
         assert!(imported.notes.iter().any(|n| n.contains("compression")));
     }
 
+    /// The client key of `tls-crypt-v2`, inline or in a file, with a
+    /// server-only argument ignored.
+    #[test]
+    fn tls_crypt_v2() {
+        let base = format!("client\nremote vpn.example.com\nauth-user-pass\n<ca>\n{}</ca>\n", pki().ca);
+        let inline = format!("{base}<tls-crypt-v2>\n# alice\n{V2_KEY}</tls-crypt-v2>\n");
+        let file = format!("{base}tls-crypt-v2 keys/alice.key force-cookie\n");
+        for (tag, conf) in [("v2-inline", &inline), ("v2-file", &file)] {
+            let imported = import(tag, &[("x.ovpn", conf), ("keys/alice.key", V2_KEY)], &[]).unwrap();
+            let (_, p) = openvpn_profile(&imported);
+            assert_eq!(p.control_channel, ControlChannel::TlsCryptV2);
+            assert_eq!(p.static_key.as_deref(), Some(V2_KEY));
+        }
+    }
+
     /// A configuration reads only files in its own folder.
     #[test]
     fn files_outside_the_folder_are_refused() {
@@ -966,7 +999,14 @@ pub(super) mod tests {
         assert!(refused("").is_none());
         assert!(refused("dev tap0").unwrap().contains("tap"));
         assert!(refused("secret static.key").unwrap().contains("static key mode"));
-        assert!(refused("<tls-crypt-v2>\nx\n</tls-crypt-v2>").unwrap().contains("tls-crypt-v2"));
+        assert!(refused("<tls-crypt-v2>\nx\n</tls-crypt-v2>").unwrap().contains("tls-crypt-v2: invalid key"));
+        let server_key = "-----BEGIN OpenVPN tls-crypt-v2 server key-----\n";
+        assert!(refused(&format!("<tls-crypt-v2>\n{server_key}</tls-crypt-v2>")).unwrap().contains("server's"));
+        let v2 = format!("<tls-crypt-v2>\n{V2_KEY}</tls-crypt-v2>\n");
+        assert!(refused(&v2).is_none());
+        assert!(refused(&format!("{v2}<tls-crypt>\n{KEY}</tls-crypt>")).unwrap().contains("together"));
+        let connection = format!("<connection>\nremote vpn2.example.com\n{v2}</connection>");
+        assert!(refused(&connection).unwrap().contains("inside <connection>"));
         assert!(refused("<tls-auth>\nnot a key\n</tls-auth>").unwrap().contains("tls-auth"));
         assert!(refused("<key>\n-----BEGIN ENCRYPTED PRIVATE KEY-----\n").unwrap().contains("not closed"));
         assert!(refused("mode server").unwrap().contains("server configuration"));

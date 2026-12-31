@@ -12,7 +12,8 @@
 //! certificate use its PKCS#8 key from that directory, where the app would
 //! use the Keychain, after the same checks.
 //!
-//! `INTEROP_DURATION=<seconds>` keeps the tunnel up that long, pinging
+//! `INTEROP_TIMEOUT=<seconds>` is how long connecting may take, 30 by
+//! default. `INTEROP_DURATION=<seconds>` keeps the tunnel up that long, pinging
 //! every second (across a renegotiation, say); 90% of the pings must be
 //! answered. `INTEROP_EXPECT` lists, separated by commas, what the server
 //! must have pushed: `full-tunnel`, `route=<network>`, `dns=<address>`,
@@ -220,7 +221,9 @@ async fn main() -> anyhow::Result<()> {
         stats: Arc::default(),
     };
     let mut engine = OpenVpnEngine::new(openvpn);
-    let settings = tokio::time::timeout(Duration::from_secs(30), engine.connect(&ctx)).await.context("timeout")??;
+    let limit = std::env::var("INTEROP_TIMEOUT").ok().filter(|s| !s.is_empty()).map_or(Ok(30), |s| s.parse())?;
+    let settings =
+        tokio::time::timeout(Duration::from_secs(limit), engine.connect(&ctx)).await.context("timeout")??;
     println!(
         "connected: address {}, routes {:?}, full tunnel {}, dns {:?}",
         settings.address, settings.routes, settings.full_tunnel, settings.dns

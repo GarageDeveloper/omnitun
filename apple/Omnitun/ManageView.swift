@@ -1363,11 +1363,14 @@ private struct OpenVpnAdvancedOptions: View {
             Text("None").tag(OpenVpnControlChannel.none)
             Text(verbatim: "tls-auth").tag(OpenVpnControlChannel.tlsAuth)
             Text(verbatim: "tls-crypt").tag(OpenVpnControlChannel.tlsCrypt)
+            Text(verbatim: "tls-crypt-v2").tag(OpenVpnControlChannel.tlsCryptV2)
         }
+        .onChange(of: form.controlChannel) { keyError = nil }
         if form.controlChannel != .none {
-            LabeledContent("Static Key") {
+            LabeledContent(ownKey ? "Client Key" : "Static Key") {
                 HStack {
-                    Text(form.staticKey == nil ? "None" : "OpenVPN static key").foregroundStyle(.secondary)
+                    Text(!hasKey ? "None" : ownKey ? "tls-crypt-v2 client key" : "OpenVPN static key")
+                        .foregroundStyle(.secondary)
                     Button("Choose…", action: chooseKey)
                 }
             }
@@ -1417,14 +1420,26 @@ private struct OpenVpnAdvancedOptions: View {
         }
     }
 
+    /// tls-crypt-v2: the key is this client's, in a format of its own.
+    private var ownKey: Bool { form.controlChannel == .tlsCryptV2 }
+
+    private var keyMarker: String {
+        ownKey ? "-----BEGIN OpenVPN tls-crypt-v2 client key-----" : "-----BEGIN OpenVPN Static key V1-----"
+    }
+
+    /// A key of the kind the control channel takes.
+    private var hasKey: Bool { form.staticKey?.contains(keyMarker) ?? false }
+
     private func chooseKey() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let text = try String(contentsOf: url, encoding: .utf8)
-            guard text.contains("-----BEGIN OpenVPN Static key V1-----") else {
-                keyError = String(localized: "This file is not an OpenVPN static key.")
+            guard text.contains(keyMarker) else {
+                keyError = ownKey
+                    ? String(localized: "This file is not a tls-crypt-v2 client key.")
+                    : String(localized: "This file is not an OpenVPN static key.")
                 return
             }
             form.staticKey = text
