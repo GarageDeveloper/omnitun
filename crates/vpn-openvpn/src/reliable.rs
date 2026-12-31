@@ -28,6 +28,11 @@ pub struct Reliable {
     expected: u32,
     early: BTreeMap<u32, (u8, Vec<u8>)>,
     acks: Vec<u32>,
+    /// Acknowledgments already sent, latest first: repeated in the next
+    /// messages. An OpenVPN 2.6 server keeps no state before the packet
+    /// that acknowledges its reset: sent again without the
+    /// acknowledgment, that packet would be refused.
+    acked: VecDeque<u32>,
     /// Over TCP nothing is lost: no resend.
     resend: bool,
 }
@@ -48,6 +53,7 @@ impl Reliable {
             expected: 0,
             early: BTreeMap::new(),
             acks: Vec::new(),
+            acked: VecDeque::new(),
             resend,
         }
     }
@@ -115,9 +121,15 @@ impl Reliable {
         !self.acks.is_empty()
     }
 
+    /// The acknowledgments of the next packet: the pending ones, then the
+    /// latest already sent.
     pub fn take_acks(&mut self, max: usize) -> Vec<u32> {
         let n = self.acks.len().min(max);
-        self.acks.drain(..n).collect()
+        let mut out: Vec<u32> = self.acks.drain(..n).collect();
+        self.acked.retain(|id| !out.contains(id));
+        out.extend(self.acked.iter().take(max - n));
+        self.acked = out.iter().copied().collect();
+        out
     }
 }
 
@@ -148,6 +160,12 @@ mod tests {
         assert!(r.receive(0, 4, b"a".to_vec()).is_empty(), "duplicate");
         assert!(r.receive(100, 4, b"far".to_vec()).is_empty());
         assert_eq!(r.take_acks(4), [1, 0]);
+        assert!(!r.has_acks());
+        assert_eq!(r.take_acks(4), [1, 0], "repeated");
+        for id in 2..5 {
+            r.receive(id, 4, Vec::new());
+        }
+        assert_eq!(r.take_acks(4), [2, 3, 4, 1], "the pending ones first");
         assert!(!r.has_acks());
     }
 }
