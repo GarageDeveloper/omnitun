@@ -1,5 +1,5 @@
 //! OpenVPN engine: a client in TLS mode with `dev tun` and pulled
-//! options, compatible with OpenVPN 2.4 to 2.6 servers.
+//! options, compatible with OpenVPN 2.4 to 2.7 servers.
 //!
 //! The control channel (TLS, optionally wrapped by `tls-auth`,
 //! `tls-crypt` or `tls-crypt-v2`) authenticates both sides and exchanges key material

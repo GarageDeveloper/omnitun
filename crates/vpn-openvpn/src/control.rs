@@ -179,8 +179,9 @@ impl Control {
     /// Sends a text message on the key state's TLS session.
     pub fn send_message(&mut self, key_id: u8, text: &str) -> anyhow::Result<()> {
         let key = self.key(key_id).context("no such key state")?;
-        key.tls.writer().write_all(text.as_bytes())?;
-        key.tls.writer().write_all(&[0])?;
+        // In one TLS record: an OpenVPN 2.4 server reads each on its own,
+        // and takes the last byte for the final NUL.
+        key.tls.writer().write_all(&[text.as_bytes(), &[0]].concat())?;
         Ok(())
     }
 
@@ -192,9 +193,13 @@ impl Control {
         let sender: SessionId = packet[1..9].try_into().unwrap();
         let body = ControlBody::decode(opcode, &body).map_err(bad)?;
         match self.remote_sid {
-            // Only a reset that acknowledges ours: without tls-auth, a
-            // spoofed reset arriving first would otherwise lock us out.
-            None if opcode == wire::HARD_RESET_SERVER_V2 && body.acked_session == Some(self.local_sid) => {
+            // Only a packet that acknowledges our reset: without tls-auth,
+            // a spoofed reset arriving first would otherwise lock us out.
+            // The server's own reset does, but not when a server before
+            // 2.6 sends it again: its bare ACK then names its session.
+            None if matches!(opcode, wire::HARD_RESET_SERVER_V2 | wire::ACK_V1)
+                && body.acked_session == Some(self.local_sid) =>
+            {
                 self.remote_sid = Some(sender)
             }
             Some(sid) if sid == sender => {}
@@ -508,6 +513,29 @@ mod tests {
         assert_eq!(control.remote_sid, Some(SERVER_SID));
     }
 
+    /// A server before 2.6 whose first answer was lost: it acknowledges
+    /// our reset, sent again, on its own, and its reset comes without.
+    #[test]
+    fn session_adopted_from_a_bare_ack() {
+        let (mut control, _) = control();
+        let local = control.local_sid;
+        let ack = |acked| {
+            let body = ControlBody { acks: vec![0], acked_session: Some(acked), ..Default::default() };
+            [&[wire::header_byte(wire::ACK_V1, 0)][..], &SERVER_SID, &body.encode()].concat()
+        };
+        let reset = packet(wire::HARD_RESET_SERVER_V2, SERVER_SID, None, 0, &[]);
+        control.receive(&reset).unwrap();
+        control.receive(&ack([7; 8])).unwrap();
+        assert_eq!(control.remote_sid, None, "nothing acknowledges our session");
+        control.receive(&ack(local)).unwrap();
+        assert_eq!(control.remote_sid, Some(SERVER_SID));
+        assert!(tls_out(&mut control).is_empty(), "no TLS before the reset");
+        control.receive(&packet(wire::HARD_RESET_SERVER_V2, [6; 8], Some(local), 0, &[])).unwrap();
+        assert_eq!(control.remote_sid, Some(SERVER_SID), "the first session stays");
+        control.receive(&reset).unwrap();
+        assert!(!tls_out(&mut control).is_empty());
+    }
+
     /// Our packets as the server reads them: opcode, wrapped key, body.
     fn unwrap(server: &mut Wrap, packets: Vec<Vec<u8>>, key_len: usize) -> Vec<(u8, Vec<u8>, ControlBody)> {
         let mut out = Vec::new();
@@ -594,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn data_after_close_notify_is_dropped() {
+    fn messages_then_data_after_close_notify() {
         let (mut control, mut server) = control();
         let local = control.local_sid;
         control.receive(&packet(wire::HARD_RESET_SERVER_V2, SERVER_SID, Some(local), 0, &[])).unwrap();
@@ -612,6 +640,21 @@ mod tests {
             }
         }
         assert!(!control.keys[0].tls.is_handshaking());
+
+        // A message goes in one TLS record, its NUL included.
+        server.read_tls(&mut tls_out(&mut control).as_slice()).unwrap();
+        server.process_new_packets().unwrap();
+        control.send_message(0, "PUSH_REQUEST").unwrap();
+        let record = tls_out(&mut control);
+        let len = usize::from(u16::from_be_bytes([record[3], record[4]]));
+        assert_eq!(record.len(), 5 + len, "one record");
+        let mut plaintext = [0; 1024];
+        assert!(server.reader().read(&mut plaintext).unwrap() > 0, "our key method 2");
+        server.read_tls(&mut record.as_slice()).unwrap();
+        server.process_new_packets().unwrap();
+        let n = server.reader().read(&mut plaintext).unwrap();
+        assert_eq!(&plaintext[..n], b"PUSH_REQUEST\0");
+
         server.send_close_notify();
         let mut closing = Vec::new();
         server.write_tls(&mut closing).unwrap();
