@@ -1896,7 +1896,7 @@ dependencies = [
 
 [[package]]
 name = "omnitun-engine"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1921,7 +1921,7 @@ dependencies = [
 
 [[package]]
 name = "omnitunctl"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1938,7 +1938,7 @@ dependencies = [
 
 [[package]]
 name = "omnitund"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3444,7 +3444,7 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "utun-probe"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "nix 0.31.3",
@@ -3465,7 +3465,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vpn-client"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3500,7 +3500,7 @@ dependencies = [
 
 [[package]]
 name = "vpn-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3521,7 +3521,7 @@ dependencies = [
 
 [[package]]
 name = "vpn-dnsproxy"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "hickory-proto",
@@ -3534,7 +3534,7 @@ dependencies = [
 
 [[package]]
 name = "vpn-ffi"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3556,7 +3556,7 @@ dependencies = [
 
 [[package]]
 name = "vpn-fortissl"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3581,7 +3581,7 @@ dependencies = [
 
 [[package]]
 name = "vpn-ipsec"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3620,7 +3620,7 @@ dependencies = [
 
 [[package]]
 name = "vpn-l2tp"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3641,7 +3641,7 @@ dependencies = [
 
 [[package]]
 name = "vpn-openvpn"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "aes",
  "anyhow",
@@ -3672,7 +3672,7 @@ dependencies = [
 
 [[package]]
 name = "vpn-platform"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3690,7 +3690,7 @@ dependencies = [
 
 [[package]]
 name = "vpn-tls"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "hex",
@@ -3703,7 +3703,7 @@ dependencies = [
 
 [[package]]
 name = "vpn-transport"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "nix 0.31.3",
@@ -3714,7 +3714,7 @@ dependencies = [
 
 [[package]]
 name = "vpn-wireguard"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "async-trait",

@@ -66,9 +66,9 @@ macOS 14 or later.
 ### Download (Windows)
 
 Windows 11 and later, x64 and ARM64: `Omnitun-<version>-x64.msi` and
-`Omnitun-<version>-arm64.msi` on the same Releases page. The first Windows
-version, 0.5.0, is a pre-release for now:
-**[download 0.5.0](https://github.com/GarageDeveloper/omnitun/releases/tag/v0.5.0)**.
+`Omnitun-<version>-arm64.msi` on the same Releases page. The Windows
+versions are pre-releases for now:
+**[download 0.5.1](https://github.com/GarageDeveloper/omnitun/releases/tag/v0.5.1)**.
 The installer is not signed yet, so SmartScreen warns before running it
 ("More info", then "Run anyway").
 
