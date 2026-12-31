@@ -437,11 +437,18 @@ impl Wrap {
     /// unwrapped the key.
     #[cfg(test)]
     pub fn v2_pair(key: &Key2, wrapped_key: Vec<u8>) -> (Self, Self) {
-        let mut server = Self::crypt(key, None);
-        if let Self::Crypt { send, receive, .. } = &mut server {
-            std::mem::swap(send, receive);
+        (Self::crypt(key, Some(wrapped_key)), Self::crypt(key, None).server_side())
+    }
+
+    /// The server's side of a client's.
+    #[cfg(test)]
+    fn server_side(mut self) -> Self {
+        match &mut self {
+            Self::None => {}
+            Self::Auth { send, receive, .. } => std::mem::swap(send, receive),
+            Self::Crypt { send, receive, .. } => std::mem::swap(send, receive),
         }
-        (Self::crypt(key, Some(wrapped_key)), server)
+        self
     }
 
     /// The wrapped `tls-crypt-v2` key's length, if there is one.
@@ -456,18 +463,25 @@ impl Wrap {
     /// message id, payload) into a packet, followed by the wrapped
     /// `tls-crypt-v2` key in the packets that carry it.
     pub fn seal(&mut self, header: &[u8; HEADER_LEN], body: &[u8]) -> Vec<u8> {
+        let pid = match self {
+            Self::None => [0; 8],
+            Self::Auth { ids, .. } | Self::Crypt { ids, .. } => ids.next(),
+        };
+        self.seal_as(pid, header, body)
+    }
+
+    /// `seal` with a given replay id.
+    fn seal_as(&self, pid: [u8; 8], header: &[u8; HEADER_LEN], body: &[u8]) -> Vec<u8> {
         match self {
             Self::None => [header.as_slice(), body].concat(),
-            Self::Auth { send, ids, .. } => {
-                let pid = ids.next();
+            Self::Auth { send, .. } => {
                 let mut ctx = ring::hmac::Context::with_key(send);
                 ctx.update(&pid);
                 ctx.update(header);
                 ctx.update(body);
                 [header.as_slice(), ctx.sign().as_ref(), &pid, body].concat()
             }
-            Self::Crypt { send, ids, wrapped_key, .. } => {
-                let pid = ids.next();
+            Self::Crypt { send, wrapped_key, .. } => {
                 let mut ctx = ring::hmac::Context::with_key(&send.mac);
                 ctx.update(header);
                 ctx.update(&pid);
@@ -622,6 +636,67 @@ mod tests {
             let (body, pid) = theirs.open(&packet).unwrap();
             assert_eq!(body, b"body", "opcode {opcode}");
             theirs.accept(pid);
+        }
+    }
+
+    /// Packets a stock OpenVPN 2.6 client and server exchanged
+    /// (`interop/openvpn/make-vectors.sh`): we read both sides', and make
+    /// the client's again to the byte.
+    #[test]
+    fn control_packets_match_openvpn() {
+        use wire::*;
+        macro_rules! recorded {
+            ($name:literal) => {
+                (
+                    include_str!(concat!("../tests/data/control-", $name, ".key")),
+                    include_str!(concat!("../tests/data/control-", $name, ".txt")),
+                )
+            };
+        }
+        for (channel, (key, packets), reset, next) in [
+            ("tls-auth", recorded!("tls-auth"), HARD_RESET_CLIENT_V2, CONTROL_V1),
+            ("tls-crypt", recorded!("tls-crypt"), HARD_RESET_CLIENT_V2, CONTROL_V1),
+            ("tls-crypt-v2", recorded!("tls-crypt-v2"), HARD_RESET_CLIENT_V3, CONTROL_WKC_V1),
+        ] {
+            let profile: vpn_core::Profile = toml::from_str(&format!(
+                "name = \"o\"\nprotocol = \"openvpn\"\nauth_user_pass = true\nca_pem = \"CA\"\nkey_direction = 1\n\
+                 auth_digest = \"SHA256\"\ncontrol_channel = \"{channel}\"\nstatic_key = '''{key}'''\n\
+                 [[remotes]]\nhost = \"vpn.example.com\""
+            ))
+            .unwrap();
+            let vpn_core::ProtocolConfig::OpenVpn(profile) = profile.protocol else { unreachable!() };
+            let mut ours = Wrap::new(&profile).unwrap();
+            let mut theirs = Wrap::new(&profile).unwrap().server_side();
+            let v2 = channel == "tls-crypt-v2";
+            let mut opcodes = Vec::new();
+            for line in packets.lines() {
+                let (side, packet) = line.split_once(' ').unwrap();
+                let packet = hex::decode(packet).unwrap();
+                let opcode = opcode(packet[0]);
+                let header: [u8; HEADER_LEN] = packet[..HEADER_LEN].try_into().unwrap();
+                if side == "<" {
+                    let (body, pid) = ours.open(&packet).unwrap();
+                    ours.accept(pid);
+                    let body = ControlBody::decode(opcode, &body).unwrap();
+                    if opcode == HARD_RESET_SERVER_V2 {
+                        assert_eq!(asks_wrapped_key(&body.payload).unwrap(), v2, "{channel}");
+                    }
+                    continue;
+                }
+                opcodes.push(opcode);
+                let carries_key = matches!(opcode, HARD_RESET_CLIENT_V3 | CONTROL_WKC_V1);
+                let appended = if carries_key { ours.wrapped_key_len().unwrap() } else { 0 };
+                let (body, pid) = theirs.open(&packet[..packet.len() - appended]).unwrap();
+                theirs.accept(pid);
+                let pid = pid.unwrap();
+                if opcodes.len() == 1 {
+                    assert_eq!(pid.id, if v2 { 0x0f00_0001 } else { 1 }, "{channel}");
+                }
+                let encoded = ControlBody::decode(opcode, &body).unwrap().encode();
+                let pid = [pid.id.to_be_bytes(), pid.time.to_be_bytes()].concat().try_into().unwrap();
+                assert_eq!(ours.seal_as(pid, &header, &encoded), packet, "{channel}, opcode {opcode}");
+            }
+            assert_eq!(opcodes[..2], [reset, next], "{channel}");
         }
     }
 
