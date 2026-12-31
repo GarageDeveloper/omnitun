@@ -25,9 +25,9 @@ sha2 = "0.10"
 md4 = "0.10"
 des = { version = "0.8", features = ["zeroize"] }
 num-bigint = "0.4"
-p256 = { version = "0.13", features = ["ecdh"] }
-p384 = { version = "0.13", features = ["ecdh"] }
-p521 = { version = "0.13", features = ["ecdh"] }
+p256 = { version = "0.14", features = ["ecdh"] }
+p384 = { version = "0.14", features = ["ecdh"] }
+p521 = { version = "0.14.1", features = ["ecdh"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 zeroize = "1"
 ring = "0.17"
