@@ -1,0 +1,2 @@
+# Compared to the byte by the tests: no line ending conversion on Windows.
+crates/*/tests/data/** -text
