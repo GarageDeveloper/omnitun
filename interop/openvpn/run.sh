@@ -67,6 +67,18 @@ scenario() {
     dynamic-challenge) n=6 opts=$pass ;;
     tls-auth) n=7 opts="$cert --tls-auth /pki/tls-auth.key 1 --auth SHA256" ;;
     tls-crypt) n=8 opts="$cert --tls-crypt /pki/tls-crypt.key" ;;
+    tls-crypt-v2) n=20 opts="$cert --tls-crypt-v2 /pki/v2-client.key" server_log="using tls-crypt-v2 key" ;;
+    # The longest wrapped key: 1024 bytes.
+    tls-crypt-v2-long) n=20 opts="$cert --tls-crypt-v2 /pki/v2-long.key" server_log="using tls-crypt-v2 key" ;;
+    tls-crypt-v2-tcp) n=21 opts="$cert --tls-crypt-v2 /pki/v2-client.key" server_log="using tls-crypt-v2 key" ;;
+    tls-crypt-v2-force-cookie)
+        n=22 opts="$cert --tls-crypt-v2 /pki/v2-client.key" server_log="using tls-crypt-v2 key"
+        ;;
+    # The key is not sent again when the keys are renegotiated.
+    tls-crypt-v2-reneg)
+        n=23 opts="$cert --tls-crypt-v2 /pki/v2-client.key"
+        duration=${RENEG_DURATION:-80} server_log="TLS: soft reset"
+        ;;
     cipher-aes-256-gcm) n=9 opts=$cert server_log="cipher AES-256-GCM," ;;
     cipher-aes-128-gcm) n=10 opts=$cert server_log="cipher AES-128-GCM," ;;
     cipher-chacha20-poly1305) n=11 opts=$cert server_log="cipher CHACHA20-POLY1305," ;;
@@ -103,6 +115,11 @@ scenario() {
         n=8 opts="$cert --tls-crypt /pki/tls-crypt-other.key --hand-window 10" server_log="tls-crypt unwrapping failed"
         refused="timeout|tls-crypt|did not answer|no answer" stock_refused="TLS key negotiation failed"
         ;;
+    reject-tls-crypt-v2-key)
+        n=20 opts="$cert --tls-crypt-v2 /pki/v2-other.key --hand-window 10"
+        server_log="Can not unwrap tls-crypt-v2 client key"
+        refused="timeout|tls-crypt|did not answer|no answer" stock_refused="TLS key negotiation failed"
+        ;;
     reject-x509-name)
         n=1 opts="$cert --verify-x509-name other.omnitun.test name"
         refused="verify-x509-name|x509 name|common name|subject" stock_refused="VERIFY X509NAME ERROR"
@@ -111,7 +128,7 @@ scenario() {
     esac
     port=$((2000 + n))
     proto=udp
-    [ "$n" = 2 ] && proto=tcp
+    case $n in 2 | 21) proto=tcp ;; esac
     opts="--remote 172.31.0.2 $port $proto --ca /pki/ca.pem $rct $opts"
     target=${target:-10.8.$n.1}
     log=/var/log/openvpn/$(printf %02d "$n")-*.log

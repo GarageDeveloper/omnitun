@@ -139,6 +139,9 @@ const FR = {
   "Static Key": "Clé statique",
   "OpenVPN static key": "Clé statique OpenVPN",
   "This file is not an OpenVPN static key.": "Ce fichier n’est pas une clé statique OpenVPN.",
+  "Client Key": "Clé du client",
+  "tls-crypt-v2 client key": "Clé client tls-crypt-v2",
+  "This file is not a tls-crypt-v2 client key.": "Ce fichier n’est pas une clé client tls-crypt-v2.",
   "Key Direction": "Sens de la clé",
   "Both directions": "Les deux sens",
   "HMAC Digest": "Condensat HMAC",
@@ -1193,13 +1196,18 @@ function serverCertificateSection() {
       f.remote_cert_tls ? null : warning(tr("Without it, any client of the same authority could pose as the server."))));
 }
 
+// The key the control channel takes: shared by the clients, or with
+// tls-crypt-v2 this client's own, in a format of its own.
+const ownKey = () => ui.form.control_channel === "TlsCryptV2";
+const keyMarker = () => ownKey() ? "-----BEGIN OpenVPN tls-crypt-v2 client key-----" : "-----BEGIN OpenVPN Static key V1-----";
+
 async function chooseStaticKey() {
   const path = await files.open({ multiple: false });
   if (!path) return;
   try {
     const text = await call("read_text", { path });
-    if (!text.includes("-----BEGIN OpenVPN Static key V1-----")) {
-      ui.local.staticKey = tr("This file is not an OpenVPN static key.");
+    if (!text.includes(keyMarker())) {
+      ui.local.staticKey = ownKey() ? tr("This file is not a tls-crypt-v2 client key.") : tr("This file is not an OpenVPN static key.");
     } else {
       ui.form.static_key = text;
       delete ui.local.staticKey;
@@ -1215,10 +1223,11 @@ function openVpnAdvanced() {
   const ciphers = ["AES-256-GCM", "AES-128-GCM", "CHACHA20-POLY1305"];
   const has = (c) => f.data_ciphers.some((d) => d.toUpperCase() === c);
   return [
-    field(tr("Control Channel"), choice([["None", tr("None")], ["TlsAuth", "tls-auth"], ["TlsCrypt", "tls-crypt"]],
-      f.control_channel, (v) => { f.control_channel = v; editedDeep(); }, { key: "control_channel" })),
-    f.control_channel !== "None" ? field(tr("Static Key"), [
-      el("span", { class: "muted", style: "flex:1" }, f.static_key ? tr("OpenVPN static key") : tr("None")),
+    field(tr("Control Channel"), choice([["None", tr("None")], ["TlsAuth", "tls-auth"], ["TlsCrypt", "tls-crypt"], ["TlsCryptV2", "tls-crypt-v2"]],
+      f.control_channel, (v) => { f.control_channel = v; delete ui.local.staticKey; editedDeep(); }, { key: "control_channel" })),
+    f.control_channel !== "None" ? field(ownKey() ? tr("Client Key") : tr("Static Key"), [
+      el("span", { class: "muted", style: "flex:1" },
+        !f.static_key?.includes(keyMarker()) ? tr("None") : ownKey() ? tr("tls-crypt-v2 client key") : tr("OpenVPN static key")),
       el("button", { onclick: chooseStaticKey }, tr("Choose…")),
     ], ui.local.staticKey ? warning(ui.local.staticKey) : null) : null,
     f.control_channel === "TlsAuth" ? field(tr("Key Direction"), choice([[null, tr("Both directions")], [0, "0"], [1, "1"]],

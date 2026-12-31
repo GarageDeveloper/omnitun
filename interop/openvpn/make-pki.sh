@@ -6,12 +6,34 @@
 # before remote-cert-tls is checked), client certificates with RSA and
 # ECDSA P-256 keys (EKU clientAuth), one from another CA, and the tls-auth
 # and tls-crypt static keys (plus a tls-crypt key the server does not
-# know). The client keys are also written as PKCS#8, next to the
-# certificate's SHA-256: the interop client signs with them where the app
-# uses the Keychain.
+# know), the tls-crypt-v2 server key and client keys: one with the default
+# metadata, one with the longest, and one wrapped for another server. The
+# client keys are also written as PKCS#8, next to the certificate's
+# SHA-256: the interop client signs with them where the app uses the
+# Keychain.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-[ -f "$here/pki/tls-crypt-other.key" ] && exit 0
+
+# Added on their own, never replacing the directory: it may date from
+# before these keys.
+v2_keys() {
+    [ -f "$here/pki/v2-other.key" ] && return
+    docker run --rm -v "$here/pki:/pki" -w /pki --entrypoint sh omnitun-interop-openvpn -c '
+set -e
+openvpn --genkey tls-crypt-v2-server v2-server.key
+openvpn --genkey tls-crypt-v2-server v2-server-other.key
+openvpn --tls-crypt-v2 v2-server.key --genkey tls-crypt-v2-client v2-client.key
+openvpn --tls-crypt-v2 v2-server.key --genkey tls-crypt-v2-client v2-long.key \
+    "$(head -c 733 /dev/zero | base64 -w0)"
+openvpn --tls-crypt-v2 v2-server-other.key --genkey tls-crypt-v2-client v2-other.key
+chmod 644 v2-*.key
+'
+}
+
+if [ -f "$here/pki/tls-crypt-other.key" ]; then
+    v2_keys
+    exit
+fi
 rm -rf "$here/pki"
 mkdir -p "$here/pki"
 docker run --rm -v "$here/pki:/pki" -w /pki --entrypoint sh omnitun-interop-openvpn -c '
@@ -55,3 +77,4 @@ openvpn --genkey tls-crypt tls-crypt-other.key
 rm -f *.srl
 chmod 644 *
 '
+v2_keys

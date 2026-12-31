@@ -250,7 +250,7 @@ and the service keeps them: each engine gets its packets over a pipe.
 | `vpn-transport` | Local channels between the service and its clients: Unix sockets, or named pipes with an ACL on Windows |
 | `vpn-fortissl` | Fortinet SSL VPN: portal login, XML configuration, PPP over TLS |
 | `vpn-ipsec` | IKEv1 and IKEv2 initiators, ESP in user space (UDP 4500) |
-| `vpn-openvpn` | OpenVPN client (TLS mode, `dev tun`): TLS control channel (tls-auth, tls-crypt), AES-GCM / ChaCha20-Poly1305 data channel, renegotiation |
+| `vpn-openvpn` | OpenVPN client (TLS mode, `dev tun`): TLS control channel (tls-auth, tls-crypt, tls-crypt-v2), AES-GCM / ChaCha20-Poly1305 data channel, renegotiation |
 | `vpn-l2tp` | L2TP over IPsec (RFC 3193): transport mode IPsec SA, L2TP tunnel and session, PPP (PAP, CHAP, MS-CHAPv2, IPCP) |
 | `vpn-wireguard` | WireGuard client (one peer) on boringtun |
 | `vpn-tls` | Client certificates whose key stays with the user (the client signs), shared by the TLS engines |
@@ -326,11 +326,12 @@ Each has a README.
   login, up to 5 minutes, a web page open in the browser could send the
   local listener a session of another account; finish the login without
   browsing elsewhere.
-- OpenVPN: no tls-crypt-v2, no browser login (WEB_AUTH), no CBC ciphers, no
-  static key mode, no `dev tap`; compressed packets from the server are
-  dropped (VORACLE). The client key and the tls-auth or tls-crypt key of a
-  profile are kept in `profiles.toml` (readable by the user only), as in
-  the `.ovpn` file it came from: do not sync or share that file.
+- OpenVPN: no browser login (WEB_AUTH), no CBC ciphers, no static key
+  mode, no `dev tap`, no tls-crypt-v2 key inside a `<connection>` block;
+  compressed packets from the server are dropped (VORACLE). The client key
+  and the tls-auth, tls-crypt or tls-crypt-v2 key of a profile are kept in
+  `profiles.toml` (readable by the user only), as in the `.ovpn` file it
+  came from: do not sync or share that file.
 - L2TP: the group PSK authenticates the server, and only MS-CHAPv2 proves
   that it knows the password. PAP (off unless the profile asks for it, as
   Meraki needs) sends the password in clear inside IPsec; once a server

@@ -11,6 +11,10 @@ pub const DATA_V1: u8 = 6;
 pub const HARD_RESET_CLIENT_V2: u8 = 7;
 pub const HARD_RESET_SERVER_V2: u8 = 8;
 pub const DATA_V2: u8 = 9;
+/// `HARD_RESET_CLIENT_V2` followed by the wrapped `tls-crypt-v2` key.
+pub const HARD_RESET_CLIENT_V3: u8 = 10;
+/// `CONTROL_V1` followed by the wrapped `tls-crypt-v2` key.
+pub const CONTROL_WKC_V1: u8 = 11;
 
 pub type SessionId = [u8; 8];
 
@@ -72,6 +76,25 @@ impl ControlBody {
         };
         Ok(Self { acks, acked_session, message_id, payload })
     }
+}
+
+/// Whether the server's reset asks for the wrapped `tls-crypt-v2` key
+/// again: its payload is a list of type, length and value (early
+/// negotiation of OpenVPN 2.6), empty from an older server.
+pub fn asks_wrapped_key(payload: &[u8]) -> anyhow::Result<bool> {
+    const FLAGS: u16 = 1;
+    const RESEND_WRAPPED_KEY: u16 = 1;
+    let mut r = Reader(payload);
+    let mut asked = false;
+    while !r.0.is_empty() {
+        let (kind, len) = (r.u16()?, r.u16()?);
+        let value = r.take(len.into())?;
+        if kind == FLAGS {
+            let flags: [u8; 2] = value.try_into().context("invalid early negotiation flags")?;
+            asked |= u16::from_be_bytes(flags) & RESEND_WRAPPED_KEY != 0;
+        }
+    }
+    Ok(asked)
 }
 
 /// A cursor over received bytes.
@@ -137,6 +160,17 @@ mod tests {
         assert_eq!(ControlBody::decode(ACK_V1, &ack.encode()).unwrap(), ack);
         assert!(ControlBody::decode(CONTROL_V1, &[9]).is_err());
         assert!(ControlBody::decode(CONTROL_V1, &[1, 0, 0]).is_err());
+    }
+
+    #[test]
+    fn early_negotiation() {
+        assert!(!asks_wrapped_key(&[]).unwrap(), "an older server");
+        assert!(asks_wrapped_key(&[0, 1, 0, 2, 0, 1]).unwrap());
+        assert!(!asks_wrapped_key(&[0, 1, 0, 2, 0, 2]).unwrap(), "another flag");
+        assert!(asks_wrapped_key(&[0, 9, 0, 3, 1, 2, 3, 0, 1, 0, 2, 0, 1]).unwrap(), "after an unknown type");
+        for bad in [&[0, 1][..], &[0, 1, 0, 2, 0], &[0, 1, 0, 1, 1]] {
+            assert!(asks_wrapped_key(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

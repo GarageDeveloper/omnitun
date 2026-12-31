@@ -154,7 +154,7 @@ pub fn certificate_names(pem: String) -> Vec<String> {
     vpn_ffi::certificate_names(pem)
 }
 
-/// The contents of a text file the user chose (an OpenVPN static key).
+/// The contents of a text file the user chose (an OpenVPN static or tls-crypt-v2 key).
 #[tauri::command]
 pub fn read_text(path: String) -> Result<String> {
     let metadata = std::fs::metadata(&path).map_err(text)?;

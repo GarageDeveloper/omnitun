@@ -48,13 +48,15 @@ pub enum OpenVpnTransport {
     Tcp,
 }
 
-/// Protection of the OpenVPN control channel by a shared static key.
+/// Protection of the OpenVPN control channel by a shared static key, or
+/// this client's own (tls-crypt-v2).
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum OpenVpnControlChannel {
     None,
     TlsAuth,
     TlsCrypt,
+    TlsCryptV2,
 }
 
 /// The compression framing an OpenVPN server expects (nothing is ever
@@ -156,7 +158,8 @@ pub struct ProfileForm {
     pub verify_x509_name: Option<String>,
     pub verify_x509_match: X509NameMatch,
     pub control_channel: OpenVpnControlChannel,
-    /// The `OpenVPN Static key V1` text of tls-auth or tls-crypt.
+    /// The `OpenVPN Static key V1` text of tls-auth or tls-crypt, or the
+    /// `OpenVPN tls-crypt-v2 client key` text.
     pub static_key: Option<String>,
     /// tls-auth `key-direction` (0 or 1), if any.
     pub key_direction: Option<u8>,
@@ -425,6 +428,7 @@ impl ProfileForm {
             OpenVpnControlChannel::None => ControlChannel::None,
             OpenVpnControlChannel::TlsAuth => ControlChannel::TlsAuth,
             OpenVpnControlChannel::TlsCrypt => ControlChannel::TlsCrypt,
+            OpenVpnControlChannel::TlsCryptV2 => ControlChannel::TlsCryptV2,
         };
         p.static_key =
             (self.static_key.clone()).filter(|key| !key.trim().is_empty() && p.control_channel != ControlChannel::None);
@@ -1018,6 +1022,7 @@ impl From<&Profile> for ProfileForm {
                     ControlChannel::None => OpenVpnControlChannel::None,
                     ControlChannel::TlsAuth => OpenVpnControlChannel::TlsAuth,
                     ControlChannel::TlsCrypt => OpenVpnControlChannel::TlsCrypt,
+                    ControlChannel::TlsCryptV2 => OpenVpnControlChannel::TlsCryptV2,
                 };
                 form.static_key = p.static_key.clone();
                 form.key_direction = p.key_direction;
@@ -1362,6 +1367,15 @@ mod tests {
         let ProtocolConfig::OpenVpn(p) = &saved.protocol else { panic!() };
         assert_eq!((p.client_cert_pem.as_deref(), p.key_direction), (None, None));
         assert_eq!(ProfileForm::from(&saved).client_certificate, Some("ab".repeat(32)));
+
+        // tls-crypt-v2 takes its own kind of key.
+        form.control_channel = OpenVpnControlChannel::TlsCryptV2;
+        assert!(form.to_profile(Some(&base)).unwrap_err().to_string().contains("tls-crypt-v2 client key"));
+        let v2_key = include_str!("../../vpn-client/tests/data/tls-crypt-v2-client.key");
+        form.static_key = Some(v2_key.into());
+        let saved = form.to_profile(Some(&base)).unwrap();
+        let again = ProfileForm::from(&saved);
+        assert_eq!((again.control_channel, again.static_key.as_deref()), (form.control_channel, Some(v2_key)));
 
         // No control channel: the key goes.
         form.control_channel = OpenVpnControlChannel::None;

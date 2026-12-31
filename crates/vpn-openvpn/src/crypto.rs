@@ -1,10 +1,13 @@
 //! Key material: the OpenVPN PRF (key method 2) or the TLS exporter, the
-//! AEAD data channel, and the static keys of `tls-auth` and `tls-crypt`.
+//! AEAD data channel, and the keys of `tls-auth`, `tls-crypt` and
+//! `tls-crypt-v2`.
 
 use anyhow::{Context, bail, ensure};
 use hmac::{Hmac, Mac};
 use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 use zeroize::{Zeroize, Zeroizing};
+
+use crate::wire;
 
 /// Two keys, each 64 cipher then 64 HMAC bytes: OpenVPN's `struct key2`,
 /// as in a static key file or the expanded key block.
@@ -295,7 +298,8 @@ fn hmac_algorithm(name: &str) -> anyhow::Result<ring::hmac::Algorithm> {
     })
 }
 
-/// Protection of the control channel by the shared static key.
+/// Protection of the control channel by the shared static key, or the
+/// client's own (`tls-crypt-v2`).
 pub enum Wrap {
     None,
     /// `tls-auth`: HMAC over replay id, time, header and contents.
@@ -310,6 +314,9 @@ pub enum Wrap {
         send: CryptKey,
         receive: CryptKey,
         ids: PacketIds,
+        /// `tls-crypt-v2`: the key wrapped for the server, appended to the
+        /// packets that carry it.
+        wrapped_key: Option<Vec<u8>>,
     },
 }
 
@@ -344,6 +351,10 @@ impl PacketId {
         }
     }
 }
+
+/// Where our ids start with `tls-crypt-v2`: the high byte tells the server
+/// that we can send the wrapped key again (early negotiation).
+const EARLY_NEGOTIATION: u32 = 0x0f00_0000;
 
 impl PacketIds {
     fn fresh(&self, pid: PacketId) -> bool {
@@ -387,11 +398,14 @@ impl Wrap {
         if profile.control_channel == ControlChannel::None {
             return Ok(Self::None);
         }
-        let key = Zeroizing::new(vpn_core::openvpn::parse_static_key(
-            profile.static_key.as_deref().context("missing static key")?,
-        )?);
+        let text = profile.static_key.as_deref().context("missing static key")?;
+        if profile.control_channel == ControlChannel::TlsCryptV2 {
+            let key = vpn_core::openvpn::TlsCryptV2Key::parse(text)?;
+            return Ok(Self::crypt(&key.key, Some(key.wrapped)));
+        }
+        let key = Zeroizing::new(vpn_core::openvpn::parse_static_key(text)?);
         Ok(match profile.control_channel {
-            ControlChannel::None => unreachable!(),
+            ControlChannel::None | ControlChannel::TlsCryptV2 => unreachable!(),
             ControlChannel::TlsAuth => {
                 let algorithm = hmac_algorithm(&profile.auth_digest)?;
                 let len = algorithm.digest_algorithm().output_len();
@@ -403,18 +417,44 @@ impl Wrap {
                 let mac = |index: usize| ring::hmac::Key::new(algorithm, &hmac_part(&key, index)[..len]);
                 Self::Auth { send: mac(send), receive: mac(receive), len, ids: PacketIds::default() }
             }
-            ControlChannel::TlsCrypt => {
-                let crypt = |index: usize| CryptKey {
-                    cipher: Zeroizing::new(cipher_part(&key, index)[..32].try_into().unwrap()),
-                    mac: ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &hmac_part(&key, index)[..32]),
-                };
-                Self::Crypt { send: crypt(1), receive: crypt(0), ids: PacketIds::default() }
-            }
+            ControlChannel::TlsCrypt => Self::crypt(&key, None),
         })
     }
 
+    /// The client's side of `tls-crypt`, or `tls-crypt-v2` with its
+    /// wrapped key.
+    fn crypt(key: &Key2, wrapped_key: Option<Vec<u8>>) -> Self {
+        let part = |index: usize| CryptKey {
+            cipher: Zeroizing::new(cipher_part(key, index)[..32].try_into().unwrap()),
+            mac: ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &hmac_part(key, index)[..32]),
+        };
+        let sent = if wrapped_key.is_some() { EARLY_NEGOTIATION } else { 0 };
+        let ids = PacketIds { sent, ..Default::default() };
+        Self::Crypt { send: part(1), receive: part(0), ids, wrapped_key }
+    }
+
+    /// The client's side of `tls-crypt-v2`, and the server's once it has
+    /// unwrapped the key.
+    #[cfg(test)]
+    pub fn v2_pair(key: &Key2, wrapped_key: Vec<u8>) -> (Self, Self) {
+        let mut server = Self::crypt(key, None);
+        if let Self::Crypt { send, receive, .. } = &mut server {
+            std::mem::swap(send, receive);
+        }
+        (Self::crypt(key, Some(wrapped_key)), server)
+    }
+
+    /// The wrapped `tls-crypt-v2` key's length, if there is one.
+    pub fn wrapped_key_len(&self) -> Option<usize> {
+        match self {
+            Self::Crypt { wrapped_key, .. } => wrapped_key.as_ref().map(Vec::len),
+            _ => None,
+        }
+    }
+
     /// Wraps `header` (opcode byte and session id) and `body` (acks,
-    /// message id, payload) into a packet.
+    /// message id, payload) into a packet, followed by the wrapped
+    /// `tls-crypt-v2` key in the packets that carry it.
     pub fn seal(&mut self, header: &[u8; HEADER_LEN], body: &[u8]) -> Vec<u8> {
         match self {
             Self::None => [header.as_slice(), body].concat(),
@@ -426,7 +466,7 @@ impl Wrap {
                 ctx.update(body);
                 [header.as_slice(), ctx.sign().as_ref(), &pid, body].concat()
             }
-            Self::Crypt { send, ids, .. } => {
+            Self::Crypt { send, ids, wrapped_key, .. } => {
                 let pid = ids.next();
                 let mut ctx = ring::hmac::Context::with_key(&send.mac);
                 ctx.update(header);
@@ -435,7 +475,9 @@ impl Wrap {
                 let tag = ctx.sign();
                 let mut encrypted = body.to_vec();
                 ctr(&send.cipher, tag.as_ref()[..16].try_into().unwrap(), &mut encrypted);
-                [header.as_slice(), &pid, tag.as_ref(), &encrypted].concat()
+                let carries_key = matches!(wire::opcode(header[0]), wire::HARD_RESET_CLIENT_V3 | wire::CONTROL_WKC_V1);
+                let appended = wrapped_key.as_deref().filter(|_| carries_key).unwrap_or_default();
+                [header.as_slice(), &pid, tag.as_ref(), &encrypted, appended].concat()
             }
         }
     }
@@ -547,10 +589,7 @@ mod tests {
                 mac: ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &hmac_part(&key, index)[..32]),
             };
             let ids = PacketIds::default;
-            (
-                Wrap::Crypt { send: part(1), receive: part(0), ids: ids() },
-                Wrap::Crypt { send: part(0), receive: part(1), ids: ids() },
-            )
+            (Wrap::crypt(&key, None), Wrap::Crypt { send: part(0), receive: part(1), ids: ids(), wrapped_key: None })
         } else {
             let mac = |index: usize| {
                 ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &hmac_part(&key, index)[..20])
@@ -562,6 +601,27 @@ mod tests {
                 ids: PacketIds::default(),
             };
             (auth(1, 0), auth(0, 1))
+        }
+    }
+
+    /// The wrapped key follows the packets that carry it, outside their
+    /// encryption, and the first id announces the early negotiation.
+    #[test]
+    fn tls_crypt_v2_appends_the_wrapped_key() {
+        let (mut ours, mut theirs) = Wrap::v2_pair(&[7; 256], vec![0xaa; 290]);
+        assert_eq!(ours.wrapped_key_len(), Some(290));
+        let opcodes = [wire::HARD_RESET_CLIENT_V3, wire::CONTROL_WKC_V1, wire::CONTROL_V1, wire::ACK_V1];
+        for (i, opcode) in opcodes.into_iter().enumerate() {
+            let mut header = [3; HEADER_LEN];
+            header[0] = wire::header_byte(opcode, 0);
+            let mut packet = ours.seal(&header, b"body");
+            assert_eq!(packet[HEADER_LEN..HEADER_LEN + 4], (0x0f00_0001 + i as u32).to_be_bytes());
+            if i < 2 {
+                assert_eq!(packet.split_off(packet.len() - 290), [0xaa; 290]);
+            }
+            let (body, pid) = theirs.open(&packet).unwrap();
+            assert_eq!(body, b"body", "opcode {opcode}");
+            theirs.accept(pid);
         }
     }
 

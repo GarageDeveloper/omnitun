@@ -51,11 +51,13 @@ pub struct OpenVpnProfile {
     /// connection, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_chain_pem: Option<String>,
-    /// Protection of the control channel by a key every client shares.
+    /// Protection of the control channel by a key every client shares, or
+    /// this client's own (`tls-crypt-v2`).
     #[serde(default)]
     pub control_channel: ControlChannel,
     /// The static key of `tls-auth` or `tls-crypt` (`OpenVPN Static key
-    /// V1` text).
+    /// V1` text), or the client key of `tls-crypt-v2` (`OpenVPN
+    /// tls-crypt-v2 client key` text).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub static_key: Option<String>,
     /// `key-direction` of `tls-auth` (0 or 1); none: both directions use
@@ -131,6 +133,8 @@ pub enum ControlChannel {
     TlsAuth,
     /// `tls-crypt`: control packets are encrypted and authenticated.
     TlsCrypt,
+    /// `tls-crypt-v2`: as `tls-crypt`, with a key of this client alone.
+    TlsCryptV2,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,7 +210,11 @@ impl OpenVpnProfile {
         );
         match (self.control_channel, &self.static_key) {
             (ControlChannel::None, _) => {}
+            (ControlChannel::TlsCryptV2, None) => bail!("tls-crypt-v2 needs its client key"),
             (_, None) => bail!("tls-auth and tls-crypt need their static key"),
+            (ControlChannel::TlsCryptV2, Some(key)) => {
+                TlsCryptV2Key::parse(key)?;
+            }
             (_, Some(key)) => {
                 parse_static_key(key)?;
             }
@@ -248,6 +256,53 @@ pub fn parse_static_key(text: &str) -> anyhow::Result<[u8; 256]> {
         body.lines().filter(|l| !l.trim_start().starts_with('#')).flat_map(|l| l.trim().chars()).collect();
     let bytes = hex::decode(hex).context("the OpenVPN static key is not hexadecimal")?;
     bytes.try_into().map_err(|_| anyhow::anyhow!("an OpenVPN static key holds 256 bytes"))
+}
+
+/// The markers around a `tls-crypt-v2` client key.
+pub const TLS_CRYPT_V2_BEGIN: &str = "-----BEGIN OpenVPN tls-crypt-v2 client key-----";
+pub const TLS_CRYPT_V2_END: &str = "-----END OpenVPN tls-crypt-v2 client key-----";
+
+/// A `tls-crypt-v2` client key: the key itself, and the same key wrapped
+/// for the server, which the client sends as it is.
+pub struct TlsCryptV2Key {
+    pub key: zeroize::Zeroizing<[u8; 256]>,
+    pub wrapped: Vec<u8>,
+}
+
+impl TlsCryptV2Key {
+    /// The wrapped key: a 32-byte tag, the encrypted key and metadata, and
+    /// its own length (16 bits).
+    const WRAPPED_MIN: usize = 32 + 256 + 2;
+    /// OpenVPN's limit (`TLS_CRYPT_V2_MAX_WKC_LEN`).
+    pub const WRAPPED_MAX: usize = 1024;
+
+    /// Reads the `OpenVPN tls-crypt-v2 client key` text.
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
+        use anyhow::{Context, bail, ensure};
+        use base64::Engine;
+        let Some((body, _)) =
+            text.split_once(TLS_CRYPT_V2_BEGIN).and_then(|(_, rest)| rest.split_once(TLS_CRYPT_V2_END))
+        else {
+            if text.contains("-----BEGIN OpenVPN tls-crypt-v2 server key-----") {
+                bail!("this is the server's tls-crypt-v2 key, not a client's");
+            }
+            bail!("not a tls-crypt-v2 client key ({TLS_CRYPT_V2_BEGIN})");
+        };
+        let encoded: zeroize::Zeroizing<String> = zeroize::Zeroizing::new(body.split_whitespace().collect());
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded.as_bytes())
+            .map(zeroize::Zeroizing::new)
+            .context("the tls-crypt-v2 client key is not base64")?;
+        let (key, wrapped) = bytes.split_at_checked(256).context("the tls-crypt-v2 client key is truncated")?;
+        ensure!(wrapped.len() >= Self::WRAPPED_MIN, "the tls-crypt-v2 client key is truncated");
+        ensure!(wrapped.len() <= Self::WRAPPED_MAX, "the tls-crypt-v2 client key is too long");
+        // The server finds the wrapped key in the packet by this length.
+        let len = u16::from_be_bytes([wrapped[wrapped.len() - 2], wrapped[wrapped.len() - 1]]);
+        ensure!(usize::from(len) == wrapped.len(), "the tls-crypt-v2 client key is damaged (wrong length)");
+        let mut out = zeroize::Zeroizing::new([0u8; 256]);
+        out.copy_from_slice(key);
+        Ok(Self { key: out, wrapped: wrapped.to_vec() })
+    }
 }
 
 fn yes() -> bool {
@@ -307,6 +362,41 @@ mod tests {
         assert!(profile("reneg_sec = 10").is_err());
         let text = "name = \"o\"\nprotocol = \"openvpn\"\nauth_user_pass = true\nremotes = []\nca_pem = \"CA\"";
         assert!(toml::from_str::<Profile>(text).unwrap().validate().is_err(), "no server");
+    }
+
+    /// A `tls-crypt-v2` client key text; `len` is the wrapped key's length,
+    /// `announced` the one it ends with.
+    fn v2_key(len: usize, announced: usize) -> String {
+        use base64::Engine;
+        let mut bytes = vec![7u8; 256];
+        bytes.extend(vec![9u8; len - 2]);
+        bytes.extend((announced as u16).to_be_bytes());
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let lines: Vec<&str> = encoded.as_bytes().chunks(64).map(|l| std::str::from_utf8(l).unwrap()).collect();
+        format!("{TLS_CRYPT_V2_BEGIN}\n{}\n{TLS_CRYPT_V2_END}\n", lines.join("\n"))
+    }
+
+    #[test]
+    fn tls_crypt_v2_keys() {
+        for len in [290, 299, 1024] {
+            let key = TlsCryptV2Key::parse(&v2_key(len, len)).unwrap();
+            assert_eq!((*key.key, key.wrapped.len()), ([7; 256], len));
+        }
+        let error = |text: &str| TlsCryptV2Key::parse(text).err().unwrap().to_string();
+        assert!(error(&v2_key(289, 289)).contains("truncated"));
+        assert!(error(&v2_key(1025, 1025)).contains("too long"));
+        assert!(error(&v2_key(299, 298)).contains("damaged"));
+        assert!(error(&format!("{TLS_CRYPT_V2_BEGIN}\nAAAA\n{TLS_CRYPT_V2_END}")).contains("truncated"));
+        assert!(error(&format!("{TLS_CRYPT_V2_BEGIN}\n*\n{TLS_CRYPT_V2_END}")).contains("base64"));
+        assert!(error("-----BEGIN OpenVPN tls-crypt-v2 server key-----\n").contains("server's"));
+        assert!(error(KEY).contains("not a tls-crypt-v2 client key"));
+
+        let v2 = |key: &str| profile(&format!("control_channel = \"tls-crypt-v2\"\nstatic_key = '''{key}'''"));
+        v2(&v2_key(299, 299)).unwrap();
+        assert!(v2(KEY).is_err(), "a static key");
+        assert!(profile("control_channel = \"tls-crypt-v2\"").is_err(), "no key");
+        let crypt = format!("control_channel = \"tls-crypt\"\nstatic_key = '''{}'''", v2_key(299, 299));
+        assert!(profile(&crypt).is_err(), "a v2 key for tls-crypt");
     }
 
     #[test]

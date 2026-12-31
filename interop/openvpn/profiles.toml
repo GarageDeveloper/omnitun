@@ -102,6 +102,58 @@ client_chain_pem = """@pki:client-rsa.pem@"""
 control_channel = "tls-crypt"
 static_key = """@pki:tls-crypt.key@"""
 
+# This client's own key; OpenVPN 2.6 asks for it again over UDP, not over
+# TCP, and with force-cookie refuses the clients that cannot.
+[[profile]]
+name = "tls-crypt-v2"
+protocol = "openvpn"
+remotes = [{ host = "172.31.0.2", port = 2020, transport = "udp" }]
+ca_pem = """@pki:ca.pem@"""
+client_certificate = "@pki:client-rsa.sha256@"
+client_chain_pem = """@pki:client-rsa.pem@"""
+control_channel = "tls-crypt-v2"
+static_key = """@pki:v2-client.key@"""
+
+[[profile]]
+name = "tls-crypt-v2-long"
+protocol = "openvpn"
+remotes = [{ host = "172.31.0.2", port = 2020, transport = "udp" }]
+ca_pem = """@pki:ca.pem@"""
+client_certificate = "@pki:client-rsa.sha256@"
+client_chain_pem = """@pki:client-rsa.pem@"""
+control_channel = "tls-crypt-v2"
+static_key = """@pki:v2-long.key@"""
+
+[[profile]]
+name = "tls-crypt-v2-tcp"
+protocol = "openvpn"
+remotes = [{ host = "172.31.0.2", port = 2021, transport = "tcp" }]
+ca_pem = """@pki:ca.pem@"""
+client_certificate = "@pki:client-rsa.sha256@"
+client_chain_pem = """@pki:client-rsa.pem@"""
+control_channel = "tls-crypt-v2"
+static_key = """@pki:v2-client.key@"""
+
+[[profile]]
+name = "tls-crypt-v2-force-cookie"
+protocol = "openvpn"
+remotes = [{ host = "172.31.0.2", port = 2022, transport = "udp" }]
+ca_pem = """@pki:ca.pem@"""
+client_certificate = "@pki:client-rsa.sha256@"
+client_chain_pem = """@pki:client-rsa.pem@"""
+control_channel = "tls-crypt-v2"
+static_key = """@pki:v2-client.key@"""
+
+[[profile]]
+name = "tls-crypt-v2-reneg"
+protocol = "openvpn"
+remotes = [{ host = "172.31.0.2", port = 2023, transport = "udp" }]
+ca_pem = """@pki:ca.pem@"""
+client_certificate = "@pki:client-rsa.sha256@"
+client_chain_pem = """@pki:client-rsa.pem@"""
+control_channel = "tls-crypt-v2"
+static_key = """@pki:v2-client.key@"""
+
 # Each server allows one data cipher; the client offers the three.
 [[profile]]
 name = "cipher-aes-256-gcm"
@@ -238,6 +290,17 @@ client_certificate = "@pki:client-rsa.sha256@"
 client_chain_pem = """@pki:client-rsa.pem@"""
 control_channel = "tls-crypt"
 static_key = """@pki:tls-crypt-other.key@"""
+
+# A key wrapped for another server.
+[[profile]]
+name = "reject-tls-crypt-v2-key"
+protocol = "openvpn"
+remotes = [{ host = "172.31.0.2", port = 2020, transport = "udp" }]
+ca_pem = """@pki:ca.pem@"""
+client_certificate = "@pki:client-rsa.sha256@"
+client_chain_pem = """@pki:client-rsa.pem@"""
+control_channel = "tls-crypt-v2"
+static_key = """@pki:v2-other.key@"""
 
 [[profile]]
 name = "reject-x509-name"

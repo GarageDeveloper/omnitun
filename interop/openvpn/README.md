@@ -38,6 +38,10 @@ port 2000+N and its tun address 10.8.N.1 answers ping.
 | 16-reneg | `reneg` | The server renegotiates every 60 s; the client pings every second for 80 s (`RENEG_DURATION`) |
 | 17, 18 | `tls12`, `tls13` | TLS 1.2 at most, TLS 1.3 only |
 | 19-no-eku | `no-eku-unchecked`, `reject-server-eku` | A server certificate without extended key usage: accepted without `remote-cert-tls server`, refused with it |
+| 20-tls-crypt-v2 | `tls-crypt-v2`, `tls-crypt-v2-long`, `reject-tls-crypt-v2-key` | `tls-crypt-v2`, whose key the server asks for again; a wrapped key of 1024 bytes; one made for another server |
+| 21-tls-crypt-v2-tcp | `tls-crypt-v2-tcp` | `tls-crypt-v2` over TCP: the key is sent once |
+| 22-tls-crypt-v2-cookie | `tls-crypt-v2-force-cookie` | `force-cookie`: clients that cannot send the key again are ignored |
+| 23-tls-crypt-v2-reneg | `tls-crypt-v2-reneg` | `tls-crypt-v2` with a renegotiation every 60 s, as `reneg` |
 
 The user is `alice`, the password `alice-password`, the one-time code
 `123456`; `auth.sh` checks them on the server. Scenarios named `reject-*`
@@ -60,8 +64,8 @@ the key.
 `make-pki.sh` makes the test certificates and keys once, in `pki/` (not in
 git): a CA, the server certificate (EKU serverAuth), one without extended
 key usage, RSA and ECDSA P-256 client certificates (EKU clientAuth), one
-from another CA, the tls-auth and tls-crypt keys and a second tls-crypt
-key. A server certificate with EKU clientAuth alone would not test
+from another CA, the tls-auth and tls-crypt keys, a second tls-crypt
+key, and the tls-crypt-v2 server and client keys. A server certificate with EKU clientAuth alone would not test
 `remote-cert-tls`: OpenSSL already refuses it for a TLS server.
 
 Logs of failed scenarios are left in `last-<name>.log` (client, then the

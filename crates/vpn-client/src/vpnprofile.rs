@@ -7,7 +7,7 @@
 //! fingerprints before adding it.
 
 use anyhow::{Context, bail};
-use vpn_core::{Profile, ProfileFile, ProtocolConfig};
+use vpn_core::{ControlChannel, Profile, ProfileFile, ProtocolConfig};
 
 /// Largest file accepted.
 pub const MAX_SIZE: usize = 256 * 1024;
@@ -51,6 +51,13 @@ pub fn export(profile: &Profile) -> anyhow::Result<String> {
         ProtocolConfig::WireGuard(_) => {
             bail!("a WireGuard profile belongs to one device: ask the server's administrator for a configuration")
         }
+        // As above: this key names one client to the server.
+        ProtocolConfig::OpenVpn(p) if p.control_channel == ControlChannel::TlsCryptV2 => {
+            bail!(
+                "the tls-crypt-v2 key of this OpenVPN profile belongs to one client: \
+                 ask the server's administrator for a configuration"
+            )
+        }
         ProtocolConfig::OpenVpn(p) => {
             p.username = None;
             p.client_cert_pem = None;
@@ -89,7 +96,9 @@ pub fn parse(text: &str) -> anyhow::Result<Profile> {
         }
     }
     if let ProtocolConfig::OpenVpn(p) = &profile.protocol
-        && (p.client_cert_pem.is_some() || p.client_key_pem.is_some())
+        && (p.client_cert_pem.is_some()
+            || p.client_key_pem.is_some()
+            || p.control_channel == ControlChannel::TlsCryptV2)
     {
         bail!("the profile carries a client certificate or key");
     }
@@ -242,6 +251,18 @@ mod tests {
         assert!(lines[0].ends_with(&format!("{sha256})")), "{lines:?}");
         assert_eq!(lines[1], format!("trusted certificate SHA-256: {pin}"));
         assert!(lines[2].contains("vpn.example.com") && lines[3].contains("shared key"), "{lines:?}");
+    }
+
+    /// A tls-crypt-v2 key is one client's: neither shared nor received.
+    #[test]
+    fn a_tls_crypt_v2_key_is_not_shared() {
+        let key = include_str!("../tests/data/tls-crypt-v2-client.key");
+        let text = format!(
+            "name = \"x\"\nprotocol = \"openvpn\"\nremotes = [{{ host = \"vpn.example.com\" }}]\n\
+             auth_user_pass = true\nca_pem = \"CA\"\ncontrol_channel = \"tls-crypt-v2\"\nstatic_key = '''{key}'''"
+        );
+        assert!(export(&profile(&text)).unwrap_err().to_string().contains("one client"));
+        assert!(parse(&format!("[[profile]]\n{text}")).unwrap_err().to_string().contains("client certificate or key"));
     }
 
     #[test]
