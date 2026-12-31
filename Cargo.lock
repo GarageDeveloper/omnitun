@@ -2926,6 +2926,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "system-configuration"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c879d448e9d986b661742763247d3693ed13609438cf3d006f51f5368a5ba6b"
+dependencies = [
+ "bitflags",
+ "core-foundation 0.9.4",
+ "system-configuration-sys",
+]
+
+[[package]]
 name = "system-configuration-sys"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3664,8 +3675,10 @@ version = "0.5.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "core-foundation 0.9.4",
  "ipnet",
  "nix 0.31.3",
+ "system-configuration",
  "tokio",
  "tokio-util",
  "tracing",

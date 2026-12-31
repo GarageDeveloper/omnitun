@@ -112,6 +112,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     private func summary() -> String {
         if case .unavailable = model.service { return String(localized: "service unavailable") }
+        if model.sessions.values.contains(where: { !$0.dnsRewritten.isEmpty }) {
+            return String(localized: "DNS taken over by another program")
+        }
         switch model.connectedCount {
         case 0: return String(localized: "no VPN connected")
         case 1: return String(localized: "1 connected")
@@ -445,6 +448,11 @@ final class VPNRow: NSView {
                     let time = Date(timeIntervalSince1970: TimeInterval(planned.at))
                         .formatted(date: .omitted, time: .shortened)
                     parts.append(String(localized: "ends at \(time)"))
+                }
+                // Another DNS agent rewrote its resolver entries (#55).
+                if !session.dnsRewritten.isEmpty {
+                    parts.insert(String(localized: "DNS taken over by another program"), at: 0)
+                    return (parts.joined(separator: " · "), .systemOrange)
                 }
                 return (parts.joined(separator: " · "), .systemGreen)
             case .connecting:
