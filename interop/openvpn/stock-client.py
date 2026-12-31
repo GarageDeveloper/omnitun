@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 
-TIMEOUT = 30
+TIMEOUT = int(os.environ.get("INTEROP_TIMEOUT") or 30)
 MANAGEMENT = "/run/openvpn-management.sock"
 
 target, options = sys.argv[1], sys.argv[2:]

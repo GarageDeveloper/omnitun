@@ -11,7 +11,12 @@ running, `KEEP_LOGS=1` keeps the logs of the scenarios that passed,
 `CLIENT=openvpn ./run.sh` runs the same scenarios with the stock `openvpn`
 client instead (in a container of the server image, driven through its
 management interface by `stock-client.py`): it checks the bench itself.
-All of them pass with OpenVPN 2.6.20 (OpenSSL 3.5).
+All of them pass with OpenVPN 2.6 (OpenSSL 3.5).
+
+`SERVER=2.4 ./run.sh` (or 2.5, 2.7) runs the servers with that OpenVPN
+version, from the Alpine release that has it, and skips the scenarios it
+cannot serve. Run them all after a change to the control channel: the
+servers before 2.6 answer differently when a packet is lost.
 
 Both sides run in containers on the `omnitun-interop-openvpn` network
 (servers 172.31.0.2): Docker Desktop's port forwarding from macOS is not
@@ -42,6 +47,18 @@ port 2000+N and its tun address 10.8.N.1 answers ping.
 | 21-tls-crypt-v2-tcp | `tls-crypt-v2-tcp` | `tls-crypt-v2` over TCP: the key is sent once |
 | 22-tls-crypt-v2-cookie | `tls-crypt-v2-force-cookie` | `force-cookie`: clients that cannot send the key again are ignored |
 | 23-tls-crypt-v2-reneg | `tls-crypt-v2-reneg` | `tls-crypt-v2` with a renegotiation every 60 s, as `reneg` |
+| 24-lossy-reneg | `lossy-reneg` | `reneg` with faults on the control packets |
+
+The `lossy-*` scenarios go through `lossy.py`, which drops (15%), repeats
+(10%) or delays (20%) control packets both ways, on port 3000+N for
+instance N: `lossy-udp`, `lossy-tls-crypt`, `lossy-tls-crypt-v2` and
+`lossy-tls-crypt-v2-long` connect 8 times each. The faults depend on the
+connection's rank since the servers started; `/var/log/openvpn/lossy.log`
+in the container lists them.
+
+`make-vectors.sh` records the packets a stock client and server exchange,
+which the engine's unit tests read and make again to the byte
+(`crates/vpn-openvpn/tests/data/control-*`).
 
 The user is `alice`, the password `alice-password`, the one-time code
 `123456`; `auth.sh` checks them on the server. Scenarios named `reject-*`
