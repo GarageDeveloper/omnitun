@@ -424,8 +424,8 @@ mod tests {
     #[test]
     fn finds_the_profile_an_import_duplicates() {
         let existing: ProfileFile = toml::from_str(
-            "[[profile]]\nname = \"Colt\"\nprotocol = \"ipsec\"\ngateway = \"203.0.113.68\"\n\
-             [[profile]]\nname = \"Jaguar\"\nprotocol = \"forti-ssl\"\nhost = \"VPN.example.org\"\nport = 4443\n\
+            "[[profile]]\nname = \"Office\"\nprotocol = \"ipsec\"\ngateway = \"203.0.113.68\"\n\
+             [[profile]]\nname = \"Headquarters\"\nprotocol = \"forti-ssl\"\nhost = \"VPN.example.org\"\nport = 4443\n\
              [[profile]]\nname = \"Other port\"\nprotocol = \"forti-ssl\"\nhost = \"vpn.example.org\"\nport = 443\n",
         )
         .unwrap();
@@ -434,7 +434,7 @@ mod tests {
             imported.iter().map(|i| (i.name.as_str(), duplicate_of(&i.toml, &existing.profiles))).collect();
         assert_eq!(
             duplicates,
-            [("Branch IPsec", Some("Colt".into())), ("HQ SSL", Some("Jaguar".into()))],
+            [("Branch IPsec", Some("Office".into())), ("HQ SSL", Some("Headquarters".into()))],
             "same protocol, server (any case) and port"
         );
         // The same server through another protocol is another VPN.
