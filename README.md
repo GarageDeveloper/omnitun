@@ -72,7 +72,7 @@ macOS 14 or later.
 Windows 11 and later, x64 and ARM64: `Omnitun-<version>-x64.msi` and
 `Omnitun-<version>-arm64.msi` on the same Releases page. The Windows
 versions are pre-releases for now:
-**[download 0.5.2](https://github.com/GarageDeveloper/omnitun/releases/tag/v0.5.2)**.
+**[download 0.5.3](https://github.com/GarageDeveloper/omnitun/releases/tag/v0.5.3)**.
 The installer is not signed yet, so SmartScreen warns before running it
 ("More info", then "Run anyway").
 
@@ -220,6 +220,43 @@ how it is without it. Limits:
   WireGuard peer with `AllowedIPs = 0.0.0.0/0`, IPsec traffic selectors
   that cover them); outside a full tunnel, only public addresses.
 
+### Web logins (SAML) and passkeys
+
+When the gateway logs you in on a web page, the page opens in a place that
+depends on the VPN and on the system:
+
+| VPN | Where | The page opens in | Passkeys |
+|---|---|---|---|
+| Fortinet | app and `omnitunctl` | your default browser, whichever it is | as in that browser |
+| AnyConnect | macOS app, at first | a window of Omnitun | **no** |
+| AnyConnect | macOS app, "Open in Google Chrome" (or Edge, Brave, Chromium) | that browser, in a window of its own | **yes** |
+| AnyConnect | Windows app | a window of Omnitun (Microsoft Edge WebView2) | expected, not tested yet |
+| AnyConnect | `omnitunctl` on macOS and Linux | the first installed of Chrome, Edge, Brave and Chromium; required | yes |
+| AnyConnect | `omnitunctl` on Windows | not supported: use the app | |
+
+So **on macOS, a passkey for an AnyConnect VPN takes Chrome, Edge, Brave or
+Chromium**. Without one of them, the login still works in Omnitun's window
+with the other methods: password, code, approval on a phone.
+
+- **Why not Safari or Firefox:** an AnyConnect gateway leaves the result of
+  the login in a cookie of the browser. Omnitun can only read it from a
+  browser made from Chromium, which it starts itself and talks to through a
+  private channel. Fortinet gateways send the result back to Omnitun, so any
+  browser does.
+- **The browser is installed by you**, Omnitun brings none. Chrome is the one
+  tested so far; the others work the same way. The app shows a
+  button for the first two it finds, and remembers your choice for each VPN;
+  "Use Omnitun's Window" goes back.
+- **It is not your usual browser session:** the window uses a profile kept
+  for this VPN alone, without your accounts, extensions or saved passwords.
+  The first login is a complete one; the next ones are shorter as long as the
+  identity provider keeps you signed in. Passkeys kept only in your usual
+  browser profile are not there. A passkey on a phone, through the QR code,
+  works (Bluetooth on).
+- **To forget these sessions:** "Forget the Sessions" in the app's settings,
+  or `omnitunctl secret forget-logins`. Deleting a VPN forgets its own. On
+  Windows nothing is kept: each login is a complete one.
+
 ### Shell completions
 
 `omnitunctl completions bash|zsh|powershell` prints a script that completes the
@@ -351,12 +388,8 @@ Each has a README.
   and the tls-auth, tls-crypt or tls-crypt-v2 key of a profile are kept in
   `profiles.toml` (readable by the user only), as in the `.ovpn` file it
   came from: do not sync or share that file.
-- AnyConnect: a browser login (SAML) takes place in a window of the app,
-  where passkeys do not work on macOS, or in Chrome, Edge, Brave or
-  Chromium, where they do (the only way with `omnitunctl`, not on
-  Windows). That browser runs with a profile of its own for each VPN, which
-  keeps the session for the next login: `omnitunctl secret forget-logins`, or the
-  app's settings, forget it. Safari and Firefox cannot do it. DTLS 1.2 with
+- AnyConnect: passkeys depend on the browser (see [Web logins (SAML) and
+  passkeys](#web-logins-saml-and-passkeys)). DTLS 1.2 with
   AES-GCM only (TLS otherwise), no host scan (posture), no IPsec (IKEv2)
   servers, no gateway older than the XML login forms. A gateway that binds
   sessions to a key (STRAP, as Meraki MX do) needs TLS 1.3. Tested against
