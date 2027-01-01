@@ -6,10 +6,14 @@
 //! name holds the answer until the daemon has routed its addresses, so the
 //! first connection already goes the right way.
 //!
+//! Those addresses are then given as the name's own, without the CNAMEs that
+//! led to them: macOS asks for a CNAME's target again on its own, from the
+//! resolver of that other name, and may get addresses nobody routed.
+//!
 //! The tunnels carry no IPv6: AAAA answers of routed names are emptied, and
 //! so are HTTPS and SVCB ones, whose address hints would skip the A query.
 //! Queries are relayed as they came (EDNS, DNSSEC bits), under a fresh
-//! random id; an answer must come from the server asked, with that id and
+//! random id, and so are the other answers; an answer must come from the server asked, with that id and
 //! the same question.
 
 use std::collections::HashMap;
@@ -21,7 +25,8 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use hickory_proto::op::{Edns, Message, MessageType, OpCode, ResponseCode};
-use hickory_proto::rr::{Name, RData, RecordType};
+use hickory_proto::rr::rdata::A;
+use hickory_proto::rr::{Name, RData, Record, RecordType};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{Semaphore, mpsc, oneshot};
@@ -92,10 +97,22 @@ impl<R: Router> Proxy<R> {
         let Some((answer, response)) = self.forward(query, &request, &name, tcp).await else {
             return reply(&request, ResponseCode::ServFail);
         };
-        if routed && question.query_type == RecordType::A {
-            self.report(&name, &response).await;
+        if !routed || question.query_type != RecordType::A || response.metadata.response_code != ResponseCode::NoError {
+            return Some(answer);
         }
-        Some(answer)
+        let (addresses, ttl) = addresses_of(&name, &response);
+        if addresses.is_empty() {
+            return Some(answer);
+        }
+        self.report(&name, &addresses, ttl).await;
+        // Signatures would not match an answer of ours.
+        let signed = request.edns.as_ref().is_some_and(|edns| edns.flags().dnssec_ok);
+        if signed || response.metadata.truncation {
+            return Some(answer);
+        }
+        let records =
+            addresses.iter().map(|a| Record::from_rdata(question.name.clone(), ttl, RData::A(A(*a)))).collect();
+        reply_with(&request, ResponseCode::NoError, records)
     }
 
     /// The resolvers for `name`: those of the most specific domain it is
@@ -153,24 +170,17 @@ impl<R: Router> Proxy<R> {
         negative
     }
 
-    /// Has the daemon route the addresses `name` resolved to, following its
-    /// CNAMEs, for the shortest TTL of the chain.
-    async fn report(&self, name: &str, response: &Message) {
-        if response.metadata.response_code != ResponseCode::NoError {
-            return;
-        }
-        let (addresses, ttl) = addresses_of(name, response);
-        if addresses.is_empty() {
-            return;
-        }
-        let routed = self.router.route(name.to_owned(), addresses, ttl);
+    /// Has the daemon route the addresses `name` resolved to.
+    async fn report(&self, name: &str, addresses: &[Ipv4Addr], ttl: u32) {
+        let routed = self.router.route(name.to_owned(), addresses.to_vec(), ttl);
         if tokio::time::timeout(ROUTE_TIMEOUT, routed).await.is_err() {
             tracing::warn!("the routes for a name took too long: answered without waiting");
         }
     }
 }
 
-/// The addresses of `name` in `response`, and their TTL.
+/// The addresses of `name` in `response`, following its CNAMEs, and the
+/// shortest TTL of the chain.
 fn addresses_of(name: &str, response: &Message) -> (Vec<Ipv4Addr>, u32) {
     let mut chain = vec![name.to_owned()];
     let mut ttl = u32::MAX;
@@ -219,11 +229,16 @@ fn same_questions(a: &[hickory_proto::op::Query], b: &[hickory_proto::op::Query]
 
 /// An answer of our own to `request`: an error, or no data.
 fn reply(request: &Message, code: ResponseCode) -> Option<Vec<u8>> {
+    reply_with(request, code, Vec::new())
+}
+
+fn reply_with(request: &Message, code: ResponseCode, answers: Vec<Record>) -> Option<Vec<u8>> {
     let mut response = Message::response(request.metadata.id, request.metadata.op_code);
     response.metadata.response_code = code;
     response.metadata.recursion_desired = request.metadata.recursion_desired;
     response.metadata.recursion_available = true;
     response.queries = request.queries.clone();
+    response.answers = answers;
     if request.edns.is_some() {
         response.edns = Some(Edns::new());
     }
