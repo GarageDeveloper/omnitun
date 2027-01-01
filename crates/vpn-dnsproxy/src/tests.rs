@@ -166,7 +166,17 @@ async fn routes_before_answering() {
     let request = query("App.SaaS.example.", RecordType::A);
     let answer = parsed(proxy.answer(&request, false).await);
     assert_eq!(answer.metadata.id, Message::from_vec(&request).unwrap().metadata.id, "the client's id back");
+    // No CNAME, which macOS would resolve again elsewhere.
+    let own = |r: &Record| plain(&r.name) == "app.saas.example" && r.ttl == 60 && matches!(r.data, RData::A(_));
+    assert!(answer.answers.len() == 2 && answer.answers.iter().all(own), "{:?}", answer.answers);
+    // A client that checks signatures gets the answer as it came.
+    let mut signed = Message::from_vec(&request).unwrap();
+    let mut edns = Edns::new();
+    edns.set_dnssec_ok(true);
+    signed.edns = Some(edns);
+    let answer = parsed(proxy.answer(&signed.to_vec().unwrap(), false).await);
     assert_eq!(answer.answers.len(), 3, "relayed whole");
+    router.routed.lock().unwrap().pop();
     let routed = router.routed.lock().unwrap().clone();
     assert_eq!(
         routed,
@@ -281,7 +291,7 @@ async fn slow_routes_do_not_block_dns() {
     let proxy = Proxy::new(config(&[upstream.addr]), router, &[]).unwrap();
     let started = std::time::Instant::now();
     let answer = parsed(proxy.answer(&query("app.saas.example.", RecordType::A), false).await);
-    assert_eq!(answer.answers.len(), 3);
+    assert_eq!(answer.answers.len(), 2);
     assert!(started.elapsed() < ROUTE_TIMEOUT + Duration::from_secs(1));
 }
 
@@ -363,7 +373,7 @@ async fn the_process_end_to_end() {
     assert!(!asked.is_finished(), "the answer waits for the routes");
     write.write_all(format!("{}\n", serde_json::to_string(&ToProxy::Routed { id }).unwrap()).as_bytes()).await.unwrap();
     let answer = tokio::time::timeout(Duration::from_secs(1), asked).await.unwrap().unwrap();
-    assert_eq!(answer.answers.len(), 3);
+    assert_eq!(answer.answers.len(), 2);
 
     // The daemon closes the control socket: the proxy ends.
     drop(write);
