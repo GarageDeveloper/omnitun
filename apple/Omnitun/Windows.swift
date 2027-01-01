@@ -8,6 +8,8 @@ import VPNClientCore
 final class Panel: NSPanel, NSWindowDelegate {
     /// Called when the user closes the window (not when the app does).
     var onUserClose: (() -> Void)?
+    /// Called once it is closed, by anyone.
+    var onClose: (() -> Void)?
 
     init<Content: View>(title: String, content: Content) {
         super.init(
@@ -24,6 +26,12 @@ final class Panel: NSPanel, NSWindowDelegate {
         onUserClose?()
         onUserClose = nil
         return true
+    }
+
+    override func close() {
+        super.close()
+        onClose?()
+        onClose = nil
     }
 
     func present() {
@@ -175,6 +183,26 @@ final class Windows {
         }
     }
 
+    func showAnyConnectImport(model: AppModel) {
+        show(ImportSource.anyConnect.window, title: String(localized: "Import from AnyConnect")) {
+            ImportView(model: model, sources: [.anyConnect])
+        }
+    }
+
+    /// An AnyConnect profile the user picks, received from an IT department.
+    func importAnyConnectFile(model: AppModel) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.xml]
+        panel.allowsMultipleSelection = false
+        NSApp.activate()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        // The window of another file would be shown again.
+        close(ImportSource.anyConnect.window)
+        show(ImportSource.anyConnect.window, title: String(localized: "Import from AnyConnect")) {
+            ImportView(model: model, sources: [.anyConnect], file: url.path)
+        }
+    }
+
     static let setupKey = "setup"
 
     /// The first-launch assistant: what other VPN apps of this Mac hold,
@@ -182,7 +210,7 @@ final class Windows {
     func showSetup(model: AppModel) {
         Settings.offeredImport = true
         show(Self.setupKey, title: String(localized: "Welcome to \(brand.product)")) {
-            ImportView(model: model, sources: [.fortiClient, .viscosity, .openVpnConnect, .macOS], setup: true)
+            ImportView(model: model, sources: [.fortiClient, .viscosity, .openVpnConnect, .anyConnect, .macOS], setup: true)
         }
     }
 

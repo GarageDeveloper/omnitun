@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::DomainPattern;
 
 /// Longest control line accepted from either side.
-pub const MAX_LINE: u64 = 64 * 1024;
+/// The configuration is the longest: as many domains as a profile may have,
+/// however long, named up to three times.
+pub const MAX_LINE: u64 = 512 * 1024;
 /// Addresses of one answer reported to the daemon; the rest are not routed.
 pub const MAX_ADDRESSES: usize = 32;
 

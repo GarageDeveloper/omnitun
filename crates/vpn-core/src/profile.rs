@@ -78,6 +78,8 @@ pub enum ProtocolConfig {
     L2tp(crate::L2tpProfile),
     #[serde(rename = "wireguard")]
     WireGuard(crate::WireGuardProfile),
+    #[serde(rename = "anyconnect")]
+    AnyConnect(crate::AnyConnectProfile),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -339,6 +341,7 @@ impl ProtocolConfig {
             ProtocolConfig::OpenVpn(_) => "openvpn",
             ProtocolConfig::L2tp(_) => "l2tp",
             ProtocolConfig::WireGuard(_) => "wireguard",
+            ProtocolConfig::AnyConnect(_) => "anyconnect",
         }
     }
 
@@ -352,6 +355,7 @@ impl ProtocolConfig {
             ProtocolConfig::OpenVpn(p) => p.remotes.first().map_or(("", 0), |r| (&r.host, r.port)),
             ProtocolConfig::L2tp(p) => (&p.gateway, p.port),
             ProtocolConfig::WireGuard(p) => (&p.endpoint, p.port),
+            ProtocolConfig::AnyConnect(p) => (&p.host, p.port),
         }
     }
 
@@ -370,6 +374,7 @@ impl ProtocolConfig {
         match self {
             ProtocolConfig::FortiSsl(p) => Some(&mut p.keychain_ca_pem),
             ProtocolConfig::Ipsec(p) => Some(&mut p.keychain_ca_pem),
+            ProtocolConfig::AnyConnect(p) => Some(&mut p.keychain_ca_pem),
             ProtocolConfig::OpenVpn(_) | ProtocolConfig::L2tp(_) | ProtocolConfig::WireGuard(_) => None,
         }
     }
@@ -530,6 +535,9 @@ impl Profile {
         if let ProtocolConfig::WireGuard(p) = &self.protocol {
             p.validate()?;
         }
+        if let ProtocolConfig::AnyConnect(p) = &self.protocol {
+            p.validate()?;
+        }
         if let Some(folder) = &self.folder
             && !valid_folder(folder)
         {
@@ -601,8 +609,14 @@ impl Profile {
         }
     }
 
-    /// Whether a connection may need routes by domain: without, nothing of
-    /// dynamic split tunneling runs.
+    /// Whether the domains the gateway routes by name are followed.
+    pub fn follows_gateway_domains(&self) -> bool {
+        matches!(&self.protocol, ProtocolConfig::AnyConnect(p) if p.gateway_domains)
+    }
+
+    /// Whether this profile asks for routes by domain. Without, and without
+    /// followed rules of the gateway, nothing of dynamic split tunneling
+    /// runs.
     pub fn routes_by_domain(&self) -> bool {
         !self.included_domains().is_empty() || !self.excluded_domains.is_empty()
     }
@@ -610,7 +624,7 @@ impl Profile {
 
 /// Certificate fingerprints: SHA-256 in hexadecimal, with or without
 /// colons.
-fn check_pins(pins: &[String]) -> anyhow::Result<()> {
+pub(crate) fn check_pins(pins: &[String]) -> anyhow::Result<()> {
     if let Some(pin) = pins.iter().find(|pin| !is_sha256_hex(&pin.replace(':', ""))) {
         anyhow::bail!("trusted_cert {pin:?} is not a SHA-256 fingerprint (64 hexadecimal digits)");
     }

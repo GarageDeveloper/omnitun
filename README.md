@@ -19,7 +19,10 @@ Supported protocols:
 - **OpenVPN** 2.4 to 2.6 servers;
 - **L2TP over IPsec**, the one built into macOS and Windows (Meraki Client
   VPN, Windows Server and the like);
-- **WireGuard**.
+- **WireGuard**;
+- **AnyConnect** (experimental): Cisco Secure Client / AnyConnect SSL VPN
+  and ocserv, over TLS or DTLS: password, second factor, browser login
+  (SAML), groups, client certificates.
 
 Beyond connecting:
 
@@ -39,9 +42,10 @@ Beyond connecting:
 On macOS a menu bar app, on Windows an app in the notification area (both
 in English and French) create, import and run the VPNs; `omnitunctl` does
 the same from a terminal, on macOS, Windows and Linux.
-It imports the VPNs of FortiClient, Viscosity, OpenVPN Connect, System
-Settings (Cisco IPSec and L2TP), `.ovpn` files and WireGuard `.conf` files;
-on Windows, those of Viscosity, OpenVPN Connect and FortiClient's SSL VPNs
+It imports the VPNs of FortiClient, Viscosity, OpenVPN Connect, AnyConnect,
+System Settings (Cisco IPSec and L2TP), `.ovpn` files, WireGuard `.conf`
+files and AnyConnect `.xml` profiles; on Windows, those of Viscosity,
+OpenVPN Connect, AnyConnect and FortiClient's SSL VPNs
 (from the registry; not its IPsec VPNs yet), and the files.
 
 > Omnitun is an independent project. It is not affiliated with or endorsed
@@ -187,6 +191,13 @@ split_routes = ["10.20.0.0/16", { domain = "*.corp-saas.com", note = "CRM" }]
 excluded_domains = ["*.zoom.us", { domain = "*.teams.microsoft.com", note = "Teams" }]
 ```
 
+An AnyConnect gateway may name such domains itself (Cisco's dynamic split
+tunneling, Meraki's Dynamic Client Routing). They are followed only with
+`gateway_domains = true` in the profile, or the option in its Network tab;
+otherwise the app lists them, and the log says that there are some. Names
+under each of them are covered too. A rule that would take names of
+another connected VPN is ignored.
+
 Only a connection with such domains runs a DNS proxy (unprivileged, as
 the engines): the system resolver sends it the names under those domains,
 it relays them to the resolvers that answered before (the tunnel's for its
@@ -199,6 +210,9 @@ how it is without it. Limits:
 - names resolved by an application on its own (DNS over HTTPS in a
   browser, iCloud Private Relay) get no route; the proxy tells Firefox to
   keep the system's DNS;
+- names kept outside a full tunnel are resolved by the local network's DNS:
+  on a network you do not trust, whoever answers for them chooses addresses
+  that then stay outside the VPN, for an hour at most;
 - an address shared by several names (a CDN) follows the first rule that
   routed it;
 - IPv4 only: routed names get no IPv6 address;
@@ -253,7 +267,8 @@ and the service keeps them: each engine gets its packets over a pipe.
 | `vpn-openvpn` | OpenVPN client (TLS mode, `dev tun`): TLS control channel (tls-auth, tls-crypt, tls-crypt-v2), AES-GCM / ChaCha20-Poly1305 data channel, renegotiation |
 | `vpn-l2tp` | L2TP over IPsec (RFC 3193): transport mode IPsec SA, L2TP tunnel and session, PPP (PAP, CHAP, MS-CHAPv2, IPCP) |
 | `vpn-wireguard` | WireGuard client (one peer) on boringtun |
-| `vpn-tls` | Client certificates whose key stays with the user (the client signs) and P-521, shared by the TLS engines |
+| `vpn-anyconnect` | AnyConnect SSL VPN client (Cisco, ocserv): XML login forms, CSTP tunnel over TLS, DTLS 1.2 |
+| `vpn-tls` | Shared by the TLS engines: client certificates whose key stays with the user (the client signs), P-521, the gateway's certificate check, HTTP requests |
 | `daemon` → `omnitund` | Privileged service (root, or SYSTEM as a Windows service): sessions, reconnection, conflicts, tunnel interfaces, routes and DNS; no protocol code |
 | `engine` → `omnitun-engine` | One connection attempt (TLS, SAML, IKE, ESP…), started by the daemon as the `_omnitun` user in a sandbox; on Windows as LocalService with a restricted token, at low integrity, in a job object |
 | `vpn-client` | Shared user side: profiles, Keychain or Credential Manager, talking to the daemon, imports |
@@ -304,7 +319,7 @@ French: a new string needs its entry in
 The tests are unit tests and loopback tests against fake gateways. The
 `interop/` folders run the engines against real servers
 in Docker: strongSwan 5.9 (IKEv1, IKEv2), OpenVPN 2.6, strongSwan + xl2tpd
-+ pppd (L2TP) and the Linux kernel's WireGuard; `interop/service` installs
++ pppd (L2TP), the Linux kernel's WireGuard and ocserv 1.3 (AnyConnect); `interop/service` installs
 the service under systemd as described above and connects through it.
 Each has a README.
 
@@ -336,6 +351,17 @@ Each has a README.
   and the tls-auth, tls-crypt or tls-crypt-v2 key of a profile are kept in
   `profiles.toml` (readable by the user only), as in the `.ovpn` file it
   came from: do not sync or share that file.
+- AnyConnect: a browser login (SAML) takes place in a window of the app,
+  where passkeys do not work on macOS, or in Chrome, Edge, Brave or
+  Chromium, where they do (the only way with `omnitunctl`, not on
+  Windows). That browser runs with a profile of its own for each VPN, which
+  keeps the session for the next login: `omnitunctl secret forget-logins`, or the
+  app's settings, forget it. Safari and Firefox cannot do it. DTLS 1.2 with
+  AES-GCM only (TLS otherwise), no host scan (posture), no IPsec (IKEv2)
+  servers, no gateway older than the XML login forms. A gateway that binds
+  sessions to a key (STRAP, as Meraki MX do) needs TLS 1.3. Tested against
+  ocserv and a Meraki MX, not against an ASA. A backup server
+  of a profile is not tried.
 - L2TP: the group PSK authenticates the server, and only MS-CHAPv2 proves
   that it knows the password. PAP (off unless the profile asks for it, as
   Meraki needs) sends the password in clear inside IPsec; once a server

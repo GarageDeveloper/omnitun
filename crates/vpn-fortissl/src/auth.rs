@@ -9,7 +9,7 @@ use tokio::net::TcpListener;
 use vpn_core::failure::kind_of;
 use vpn_core::{FailureKind, FortiSslProfile, Prompt, PromptKind, SessionContext, failure};
 
-use crate::http::{Client, Response};
+use crate::http::{Client, Response, post_form, session_cookie};
 
 const MAX_CHALLENGES: usize = 3;
 const SAML_TIMEOUT: Duration = Duration::from_secs(300);
@@ -29,18 +29,18 @@ pub async fn password_login(
         ask(ctx, "password", PromptKind::Secret, format!("Password for {username}@{}", profile.host)).await?;
     let realm = profile.realm.clone().unwrap_or_default();
 
-    let resp = client
-        .post_form(
-            "/remote/logincheck",
-            &[
-                ("ajax", "1"),
-                ("username", &username),
-                ("realm", &realm),
-                ("credential", &password),
-                ("just_logged_in", "1"),
-            ],
-        )
-        .await?;
+    let resp = post_form(
+        client,
+        "/remote/logincheck",
+        &[
+            ("ajax", "1"),
+            ("username", &username),
+            ("realm", &realm),
+            ("credential", &password),
+            ("just_logged_in", "1"),
+        ],
+    )
+    .await?;
     let mut reply = check_reply(client, &resp)?;
 
     for _ in 0..MAX_CHALLENGES {
@@ -77,7 +77,7 @@ pub async fn password_login(
             form.push(("code", code.trim()));
             form.push(("code2", ""));
         }
-        let resp = client.post_form("/remote/logincheck", &form).await?;
+        let resp = post_form(client, "/remote/logincheck", &form).await?;
         reply = check_reply(client, &resp).map_err(otp_refused)?;
     }
     match reply {
@@ -120,7 +120,7 @@ async fn form_round(
     if !realm.is_empty() && !form.inputs.iter().any(|i| i.name == "realm") {
         fields.push(("realm", realm));
     }
-    client.post_form(&form.target(), &fields).await
+    post_form(client, &form.target(), &fields).await
 }
 
 pub async fn saml_login(
@@ -147,7 +147,7 @@ pub async fn saml_login(
         _ = ctx.cancel.cancelled() => return Err(failure(FailureKind::Cancelled, "SAML login cancelled")),
     };
     let resp = client.get(&format!("/remote/saml/auth_id?id={}", crate::http::urlencode(&id))).await?;
-    if client.session_cookie().is_none() {
+    if session_cookie(client).is_none() {
         bail!("SAML login rejected by gateway (HTTP {}){}", resp.status, portal_error(&resp));
     }
     Ok(())
@@ -261,7 +261,7 @@ fn check_reply(client: &Client, resp: &Response) -> anyhow::Result<Reply> {
     if resp.status != 200 && resp.status != 401 {
         bail!("login failed: HTTP {}{}", resp.status, portal_error(resp));
     }
-    if client.session_cookie().is_some() {
+    if session_cookie(client).is_some() {
         return Ok(Reply::Success);
     }
     if resp.status == 401
@@ -573,17 +573,20 @@ mod tests {
             client_chain_pem: None,
             keychain_ca_pem: None,
         };
-        let endpoint = crate::tls::Endpoint::new(&profile, "192.0.2.1:443".parse().unwrap(), None).unwrap();
-        Client::new(endpoint, &profile.host, profile.port)
+        let endpoint =
+            vpn_tls::Endpoint::new(&crate::tls::settings(&profile).unwrap(), "192.0.2.1:443".parse().unwrap(), None)
+                .unwrap();
+        Client::new(endpoint, &profile.host, profile.port, "test")
     }
 
     #[test]
     fn logincheck_replies() {
         let c = client();
         let resp = |status: u16, body: &str| Response {
+            reason: String::new(),
             status,
             headers: vec![],
-            body: body.as_bytes().to_vec(),
+            body: body.as_bytes().to_vec().into(),
             keep_alive: false,
         };
         let err = |status, body| format!("{:#}", check_reply(&c, &resp(status, body)).unwrap_err());
@@ -595,7 +598,7 @@ mod tests {
         assert!(matches!(check_reply(&c, &resp(200, "ret=2,reqid=1")), Ok(Reply::Challenge(_))));
         assert!(matches!(check_reply(&c, &resp(200, "tokeninfo=ftm_push")), Ok(Reply::Challenge(_))));
         let mut c = client();
-        c.cookies.insert("SVPNCOOKIE".into(), "x".into());
+        c.set_cookie("SVPNCOOKIE", "x");
         assert_eq!(check_reply(&c, &resp(200, "")).unwrap(), Reply::Success);
     }
 
@@ -622,9 +625,10 @@ mod tests {
             let _ = parse_ret_fields(&text);
             let _ = saml_id(&text);
             let resp = Response {
+                reason: String::new(),
                 status: rng.random_range(0..600),
                 headers: vec![],
-                body: text.into_bytes(),
+                body: text.into_bytes().into(),
                 keep_alive: false,
             };
             let _ = portal_error(&resp);
@@ -658,9 +662,10 @@ mod tests {
     fn unknown_reply_shapes() {
         let c = client();
         let resp = |status: u16, kind: &str, body: &str| Response {
+            reason: String::new(),
             status,
-            headers: vec![("Content-Type".into(), kind.into())],
-            body: body.as_bytes().to_vec(),
+            headers: vec![("Content-Type".into(), kind.to_owned().into())],
+            body: body.as_bytes().to_vec().into(),
             keep_alive: false,
         };
         let err = |r: Response| format!("{:#}", check_reply(&c, &r).unwrap_err());
@@ -711,9 +716,10 @@ mod tests {
             <INPUT TYPE=HIDDEN NAME=magic VALUE="1-4c&amp;z"><input type='hidden' name='username' value='bob'>
             <input type="submit" value="OK"></form></body></html>"#;
         let resp = |status: u16, body: &str| Response {
+            reason: String::new(),
             status,
-            headers: vec![("Content-Type".into(), "text/html".into())],
-            body: body.as_bytes().to_vec(),
+            headers: vec![("Content-Type".into(), "text/html".to_owned().into())],
+            body: body.as_bytes().to_vec().into(),
             keep_alive: false,
         };
         let Ok(Reply::Form(form)) = check_reply(&c, &resp(401, page)) else { panic!("not a form challenge") };
@@ -750,7 +756,13 @@ mod tests {
             "ret=2&reqid=12&polid=1-1-3&grp=vpn&magic=1-4c&tokeninfo=ftm_push&chal_msg=Enter code",
             "ret=2\nreqid=12\npolid=1-1-3\ngrp=vpn\nmagic=1-4c\ntokeninfo=ftm_push\nchal_msg=Enter code\n",
         ] {
-            let resp = Response { status: 200, headers: vec![], body: body.as_bytes().to_vec(), keep_alive: false };
+            let resp = Response {
+                reason: String::new(),
+                status: 200,
+                headers: vec![],
+                body: body.as_bytes().to_vec().into(),
+                keep_alive: false,
+            };
             let Ok(Reply::Challenge(f)) = check_reply(&c, &resp) else { panic!("not a challenge: {body:?}") };
             let got: Vec<&str> =
                 ["ret", "reqid", "polid", "magic", "tokeninfo", "chal_msg"].map(|k| field(&f, k)).into();
@@ -761,9 +773,10 @@ mod tests {
     #[test]
     fn portal_error_hint() {
         let resp = Response {
+            reason: String::new(),
             status: 200,
             headers: vec![],
-            body: b"<html><!--sslvpnerrmsg=Account locked--></html>".to_vec(),
+            body: b"<html><!--sslvpnerrmsg=Account locked--></html>".to_vec().into(),
             keep_alive: false,
         };
         assert_eq!(portal_error(&resp), " (Account locked)");

@@ -140,6 +140,24 @@ pub struct Prompt {
     /// A code of exactly this many digits, sent once complete; 0 for any
     /// other answer, sent as typed.
     pub digits: u8,
+    /// The answers to choose from (a group); any text when empty.
+    pub choices: Vec<String>,
+    /// The page to log in on, in a window of the app; the answer is the
+    /// value of its cookie.
+    pub login: Option<LoginPage>,
+}
+
+/// A login in a web page (SAML), already checked to start and end on the
+/// profile's server.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct LoginPage {
+    pub url: String,
+    /// The cookie is there once the page reaches this address.
+    pub end_url: String,
+    pub cookie: String,
+    /// A cookie that says why the login failed.
+    pub error_cookie: Option<String>,
 }
 
 impl From<&vpn_core::Prompt> for Prompt {
@@ -157,6 +175,13 @@ impl From<&vpn_core::Prompt> for Prompt {
             message: vpn_client::printable(&p.message),
             push: p.push,
             digits: p.digits,
+            choices: p.choices.iter().map(|c| vpn_client::printable(c)).collect(),
+            login: p.login.as_ref().map(|l| LoginPage {
+                url: l.url.clone(),
+                end_url: l.end_url.clone(),
+                cookie: l.cookie.clone(),
+                error_cookie: l.error_cookie.clone(),
+            }),
         }
     }
 }
@@ -345,12 +370,22 @@ pub struct Announced {
     pub full_tunnel: bool,
     pub routes: Vec<String>,
     pub dns_domains: Vec<String>,
+    /// Domains to keep outside the VPN.
+    pub excluded_domains: Vec<String>,
+    /// Domains to send through it.
+    pub included_domains: Vec<String>,
 }
 
 impl From<vpn_core::ipc::Announced> for Announced {
     fn from(a: vpn_core::ipc::Announced) -> Self {
         let printable = |list: Vec<String>| list.iter().map(|s| vpn_client::printable(s)).collect();
-        Self { full_tunnel: a.full_tunnel, routes: printable(a.routes), dns_domains: printable(a.dns_domains) }
+        Self {
+            full_tunnel: a.full_tunnel,
+            routes: printable(a.routes),
+            dns_domains: printable(a.dns_domains),
+            excluded_domains: printable(a.excluded_domains),
+            included_domains: printable(a.included_domains),
+        }
     }
 }
 
@@ -398,7 +433,7 @@ pub struct ProfileSummary {
     /// Stable: what sessions, secrets and chains refer to.
     pub id: String,
     pub name: String,
-    /// `forti-ssl`, `ipsec`, `openvpn`, `l2tp` or `wireguard`.
+    /// `forti-ssl`, `ipsec`, `openvpn`, `l2tp`, `wireguard` or `anyconnect`.
     pub protocol: String,
     pub host: String,
     pub port: u16,
@@ -459,7 +494,9 @@ impl From<vpn_client::import::Found> for ImportedProfile {
                         vpn_core::ProtocolConfig::OpenVpn(o) => o.auth_user_pass,
                         vpn_core::ProtocolConfig::Ipsec(s) => s.xauth && p.save_password,
                         vpn_core::ProtocolConfig::L2tp(_) => p.save_password,
-                        vpn_core::ProtocolConfig::FortiSsl(_) | vpn_core::ProtocolConfig::WireGuard(_) => false,
+                        vpn_core::ProtocolConfig::FortiSsl(_)
+                        | vpn_core::ProtocolConfig::WireGuard(_)
+                        | vpn_core::ProtocolConfig::AnyConnect(_) => false,
                     })
                 });
                 Self {

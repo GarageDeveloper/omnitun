@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, bail};
 use clap::{CommandFactory, Parser, Subcommand, ValueHint};
-use vpn_client::{Daemon, Interaction, Notice, ProfileStore, Trust, import, printable, secrets};
+use vpn_client::{Daemon, Interaction, Notice, ProfileStore, Trust, import, printable, secrets, web_login};
 use vpn_core::ipc::{Event, SessionInfo, SessionState};
 use vpn_core::{CertificateInfo, FailureKind, Prompt, PromptKind, brand};
 use zeroize::Zeroizing;
@@ -187,6 +187,15 @@ enum ImportSource {
         #[arg(long)]
         write: bool,
     },
+    /// AnyConnect or Cisco Secure Client profiles: those installed on this
+    /// computer, an XML file, or a folder of them.
+    Anyconnect {
+        #[arg(value_hint = ValueHint::AnyPath)]
+        path: Option<PathBuf>,
+        /// Append to the profiles file instead of printing.
+        #[arg(long)]
+        write: bool,
+    },
     /// The VPNs of macOS's System Settings (Cisco IPSec); their secrets
     /// stay in the System keychain.
     Macos {
@@ -224,6 +233,9 @@ enum SecretAction {
         #[arg(long, default_value = "password")]
         key: String,
     },
+    /// Forget the sessions that web logins (SAML) left in the login
+    /// browser's own profile: the next one starts from nothing.
+    ForgetLogins,
 }
 
 #[tokio::main]
@@ -250,7 +262,7 @@ async fn main() -> anyhow::Result<()> {
                 // Its name, Folder/Name when several share it, or its id.
                 let profile = store.find(&key)?;
                 let name = profile.name.clone();
-                let terminal = Terminal { name: name.clone(), store: &store };
+                let terminal = Terminal { id: profile.id.clone(), name: name.clone(), store: &store };
                 let options = vpn_client::ConnectOptions { direct, split };
                 match vpn_client::connect_with(profile.clone(), &store, brand::CLI, &terminal, options).await {
                     Ok(connected) if connected.signs() => signing.push((name, connected)),
@@ -465,6 +477,10 @@ async fn main() -> anyhow::Result<()> {
             let existing: Vec<String> = store.load()?.into_iter().map(|p| p.name).collect();
             add_found(&store, import::openvpn_connect(path.as_deref(), &existing)?, write, "OpenVPN Connect profile")?;
         }
+        Command::Import { source: ImportSource::Anyconnect { path, write } } => {
+            let existing: Vec<String> = store.load()?.into_iter().map(|p| p.name).collect();
+            add_found(&store, import::anyconnect(path.as_deref(), &existing)?, write, "AnyConnect profile")?;
+        }
         Command::Import { source: ImportSource::Macos { from, write } } => {
             let existing: Vec<String> = store.load()?.into_iter().map(|p| p.name).collect();
             add_found(&store, import::macos_vpns(Some(&from), &existing)?, write, "macOS VPN")?;
@@ -515,6 +531,10 @@ async fn main() -> anyhow::Result<()> {
                 }
                 println!("deleted");
             }
+            SecretAction::ForgetLogins => {
+                web_login::forget_sessions()?;
+                println!("forgotten");
+            }
         },
     }
     Ok(())
@@ -543,6 +563,7 @@ fn prompt_label(name: &str, message: &str) -> String {
 
 /// Prompts and progress of one connection, in the terminal.
 struct Terminal<'a> {
+    id: String,
     name: String,
     store: &'a ProfileStore,
 }
@@ -550,12 +571,27 @@ struct Terminal<'a> {
 #[async_trait::async_trait]
 impl Interaction for Terminal<'_> {
     async fn ask(&self, prompt: &Prompt) -> anyhow::Result<Option<Zeroizing<String>>> {
+        if let Some(page) = &prompt.login {
+            let Some(browser) = web_login::browsers().into_iter().next() else {
+                anyhow::bail!(
+                    "{} logs in on a web page (SAML): it takes Chrome, Edge, Brave or Chromium, or the {} app",
+                    self.name,
+                    brand::PRODUCT
+                );
+            };
+            println!("{}: complete the login in the {} window", self.name, browser.name);
+            return web_login::login(&browser, &self.id, &self.name, page).await;
+        }
         let label = prompt_label(&self.name, &printable(&prompt.message));
         // Codes too: a server that wants them echoed asks for Text.
         let hidden = matches!(prompt.kind, PromptKind::Secret | PromptKind::Otp);
+        let choices: Vec<String> = prompt.choices.iter().map(|c| printable(c)).collect();
         tokio::task::spawn_blocking(move || -> anyhow::Result<Option<Zeroizing<String>>> {
             if hidden {
                 return Ok(Some(Zeroizing::new(rpassword::prompt_password(label)?)));
+            }
+            for choice in &choices {
+                println!("  {choice}");
             }
             print!("{label}");
             std::io::stdout().flush()?;

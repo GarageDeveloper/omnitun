@@ -53,6 +53,17 @@ impl ClientKey {
                     _ => bail!("client_cert and client_key must be set together"),
                 }
             }
+            ProtocolConfig::AnyConnect(p) => {
+                let key = p.client_key_pem.take().map(Zeroizing::new);
+                if let Some(sha256) = &p.client_certificate {
+                    return keychain(sha256, &mut p.client_chain_pem);
+                }
+                match (&p.client_cert_pem, key) {
+                    (Some(chain), Some(key)) => Self::pem(chain, &key).map(Some),
+                    (None, None) => Ok(None),
+                    _ => bail!("client_cert and client_key must be set together"),
+                }
+            }
             ProtocolConfig::OpenVpn(p) => {
                 let key = p.client_key_pem.take().map(Zeroizing::new);
                 if let Some(sha256) = &p.client_certificate {

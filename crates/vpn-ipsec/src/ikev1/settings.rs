@@ -51,6 +51,7 @@ fn cap<T>(items: &mut Vec<T>, max: usize, what: &str) {
 /// Transport mode assigns nothing: our own address, no route.
 pub fn transport(local: Ipv4Addr, gateway: Ipv4Addr) -> TunnelSettings {
     TunnelSettings {
+        domain_rules: Default::default(),
         address: local,
         mtu: 1400,
         routes: Vec::new(),
@@ -105,12 +106,13 @@ pub fn build(attrs: &[CfgAttr], gateway: Ipv4Addr) -> anyhow::Result<TunnelSetti
         split_dns
     };
     Ok(TunnelSettings {
+        domain_rules: Default::default(),
         address,
         mtu: TUNNEL_MTU,
         routes,
         excluded_routes: Vec::new(),
         full_tunnel,
-        dns: DnsSettings { servers, search_domains: search, match_domains },
+        dns: DnsSettings { servers, search_domains: search, match_domains, all_names: false },
         gateway: IpAddr::V4(gateway),
     })
 }

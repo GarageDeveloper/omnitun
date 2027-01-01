@@ -10,19 +10,14 @@ mod ppp;
 mod tls;
 mod tunnel;
 
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
-use vpn_core::failure::kind_of;
-use vpn_core::{
-    DnsSettings, Engine, FailureExt, FailureKind, FortiSslAuth, FortiSslProfile, PacketIo, Prompt, SessionContext,
-    TunnelSettings,
-};
+use vpn_core::{DnsSettings, Engine, FortiSslAuth, FortiSslProfile, PacketIo, SessionContext, TunnelSettings};
+use vpn_tls::Endpoint;
 
-use crate::http::Client;
-use crate::tls::Endpoint;
+use crate::http::{Client, USER_AGENT};
 use crate::tunnel::Tunnel;
 
 /// MRU proposed to the gateway; also the tun MTU. Leaves room for the
@@ -38,49 +33,6 @@ pub struct FortiSslEngine {
 impl FortiSslEngine {
     pub fn new(profile: FortiSslProfile) -> Self {
         Self { profile, client: None, tunnel: None }
-    }
-
-    async fn resolve(&self) -> anyhow::Result<SocketAddr> {
-        let addrs = tokio::net::lookup_host((self.profile.host.as_str(), self.profile.port))
-            .await
-            .kind(FailureKind::Unreachable)
-            .with_context(|| format!("cannot resolve {}", self.profile.host))?
-            .collect::<Vec<_>>();
-        addrs
-            .iter()
-            .find(|a| a.is_ipv4())
-            .or(addrs.first())
-            .copied()
-            .with_context(|| format!("{} has no address", self.profile.host))
-            .kind(FailureKind::Unreachable)
-    }
-
-    /// Opens a first TLS connection, before any secret is asked. A
-    /// certificate that cannot be validated is shown to the user, who may
-    /// trust it for this session; the client then decides to pin it.
-    async fn checked_endpoint(&mut self, ctx: &SessionContext, addr: SocketAddr) -> anyhow::Result<Endpoint> {
-        let endpoint = Endpoint::new(&self.profile, addr, Some(ctx.prompter.clone()))?;
-        let error = match endpoint.connect().await {
-            Ok(stream) => {
-                drop(stream);
-                return Ok(endpoint);
-            }
-            Err(e) => e,
-        };
-        let FailureKind::CertificateUntrusted { certificate } = kind_of(&error) else {
-            return Err(error);
-        };
-        // A cached answer is the fingerprint accepted earlier in this
-        // session: it only matches the same certificate.
-        match ctx.prompter.ask(Prompt::trust(certificate.clone())).await {
-            Ok(answer) if answer.trim().eq_ignore_ascii_case(&certificate.sha256) => {}
-            _ => return Err(error),
-        }
-        tracing::info!(session = ctx.name, sha256 = certificate.sha256, "certificate trusted by the user");
-        self.profile.trusted_cert = vec![certificate.sha256];
-        let endpoint = Endpoint::new(&self.profile, addr, Some(ctx.prompter.clone()))?;
-        drop(endpoint.connect().await?);
-        Ok(endpoint)
     }
 
     async fn fetch_config(client: &mut Client) -> anyhow::Result<config::GatewayConfig> {
@@ -105,9 +57,12 @@ impl FortiSslEngine {
 #[async_trait]
 impl Engine for FortiSslEngine {
     async fn connect(&mut self, ctx: &SessionContext) -> anyhow::Result<TunnelSettings> {
-        let addr = self.resolve().await?;
-        let endpoint = self.checked_endpoint(ctx, addr).await?;
-        let mut client = Client::new(endpoint, &self.profile.host, self.profile.port);
+        let addr = vpn_tls::resolve(&self.profile.host, self.profile.port).await?;
+        let (endpoint, _, trusted) = Endpoint::verified(&tls::settings(&self.profile)?, addr, ctx).await?;
+        if let Some(sha256) = trusted {
+            self.profile.trusted_cert = vec![sha256];
+        }
+        let mut client = Client::new(endpoint, &self.profile.host, self.profile.port, USER_AGENT);
 
         match &self.profile.auth {
             FortiSslAuth::Password => auth::password_login(&mut client, &self.profile, ctx).await?,
@@ -128,6 +83,7 @@ impl Engine for FortiSslEngine {
         let servers = if cfg.dns.is_empty() { tunnel.ppp.dns() } else { cfg.dns.clone() };
         let full_tunnel = cfg.split_routes.is_empty();
         let settings = TunnelSettings {
+            domain_rules: Default::default(),
             address,
             mtu: MRU.min(tunnel.ppp.peer_mru()),
             routes: cfg.split_routes.clone(),
@@ -137,6 +93,7 @@ impl Engine for FortiSslEngine {
                 servers: servers.into_iter().map(Into::into).collect(),
                 search_domains: cfg.dns_suffixes.clone(),
                 match_domains: if full_tunnel { Vec::new() } else { cfg.dns_suffixes.clone() },
+                all_names: false,
             },
             gateway: addr.ip(),
         };

@@ -14,6 +14,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use vpn_core::dns_ipc::FromProxy;
 use vpn_core::ipc::{Event, Retry, RoutedByDomain, SessionInfo, SessionState};
+use vpn_core::profile::MAX_DYNAMIC_DOMAINS;
 use vpn_core::{FailureKind, Profile, ProtocolConfig, TunnelSettings, TunnelStats, User, UserId, failure};
 use vpn_platform::{Claims, Conflict, DynamicClaims, Registry};
 
@@ -167,9 +168,12 @@ impl Manager {
             bail!("the profile has no valid id; update the client");
         }
         profile.validate()?;
-        if let ProtocolConfig::FortiSsl(p) = &profile.protocol
-            && p.has_file_paths()
-        {
+        let has_file_paths = match &profile.protocol {
+            ProtocolConfig::FortiSsl(p) => p.has_file_paths(),
+            ProtocolConfig::AnyConnect(p) => p.has_file_paths(),
+            _ => false,
+        };
+        if has_file_paths {
             bail!("certificate files must be inlined by the client, not read by the daemon");
         }
         let mut sessions = self.sessions.lock().unwrap();
@@ -234,8 +238,10 @@ impl Manager {
         // A client certificate's key stays with the client, which signs
         // for the engine; an older client may still send it.
         let mut profile = profile;
-        if let ProtocolConfig::FortiSsl(p) = &mut profile.protocol {
-            p.client_key_pem = None;
+        match &mut profile.protocol {
+            ProtocolConfig::FortiSsl(p) => p.client_key_pem = None,
+            ProtocolConfig::AnyConnect(p) => p.client_key_pem = None,
+            _ => {}
         }
         let engine = RemoteEngine::spawn(&self.launcher, &profile.name, owner, prompts.try_clone()?)
             .inspect_err(|_| remove_prompt_socket(&prompt_socket, prompt_file))
@@ -402,6 +408,24 @@ impl Manager {
 
     /// Registers a session's routes and DNS domains unless they conflict
     /// with another active session; returns the overlap warnings.
+    /// Drops the gateway's rules by domain that would take names of another
+    /// VPN: the profile's own are the user's choice.
+    fn keep_others_names(&self, profile: &Profile, rules: &mut vpn_core::DomainRules) {
+        let registry = self.registry.lock().unwrap();
+        for list in [&mut rules.excluded, &mut rules.included] {
+            list.retain(|rule| match registry.domain_owner(&profile.id, rule.base()) {
+                Some((other, domain)) => {
+                    tracing::warn!(
+                        session = profile.name,
+                        "ignoring the gateway's rule for the domain {rule}: {domain} is resolved through {other}"
+                    );
+                    false
+                }
+                None => true,
+            });
+        }
+    }
+
     fn reserve(&self, name: &str, claims: Claims) -> Result<Vec<String>, Conflict> {
         let mut registry = self.registry.lock().unwrap();
         let checked = registry.check(name, &claims);
@@ -686,6 +710,8 @@ impl Runner {
             }
         };
 
+        let mut settings = settings;
+        self.manager.keep_others_names(&self.profile, &mut settings.domain_rules);
         match self.manager.reserve(&self.profile.id, claims(&self.profile, &settings, self.owner.clone())) {
             Ok(mut warnings) => {
                 warnings.extend(unused_dns(&settings));
@@ -753,7 +779,7 @@ impl Runner {
             .map(|(interface, routes_gateway)| vpn_platform::Through { interface, routes_gateway: *routes_gateway });
         // Routes by domain relay to the resolvers in place, read before this
         // session's DNS changes them.
-        let previous = if self.profile.routes_by_domain() {
+        let previous = if crate::dnsproxy::needed(&self.profile, settings) {
             vpn_platform::current_resolvers(&self.manager.interfaces()).await.unwrap_or_else(|e| {
                 tracing::warn!(session = self.profile.name, "resolvers in place: {e:#}");
                 Vec::new()
@@ -887,8 +913,8 @@ impl Runner {
         let _ = self.manager.events.send(Watched { owner: Some(self.owner.id.clone()), event });
     }
 
-    /// The session's DNS proxy, when its profile lists domains for this
-    /// tunnel: started, and made the resolver of those domains. Any
+    /// The session's DNS proxy, when there are domains to route by name in
+    /// this tunnel: started, and made the resolver of those domains. Any
     /// failure leaves the DNS as it is without the proxy.
     async fn start_proxy(
         &self,
@@ -896,7 +922,7 @@ impl Runner {
         settings: &TunnelSettings,
         previous: &[std::net::SocketAddr],
     ) -> Option<(DnsProxy, Plan)> {
-        if !self.profile.routes_by_domain() {
+        if !crate::dnsproxy::needed(&self.profile, settings) {
             return None;
         }
         let name = &self.profile.name;
@@ -969,7 +995,15 @@ fn announced(settings: &TunnelSettings) -> vpn_core::ipc::Announced {
             dns_domains.push(domain.to_owned());
         }
     }
-    vpn_core::ipc::Announced { full_tunnel, routes: routes.collect(), dns_domains }
+    let names =
+        |list: &[vpn_core::DomainPattern]| list.iter().take(MAX_DYNAMIC_DOMAINS).map(ToString::to_string).collect();
+    vpn_core::ipc::Announced {
+        full_tunnel,
+        routes: routes.collect(),
+        dns_domains,
+        excluded_domains: names(&settings.domain_rules.excluded),
+        included_domains: names(&settings.domain_rules.included),
+    }
 }
 
 /// What a session will install, for conflict checks with the others.
@@ -981,6 +1015,7 @@ fn claims(profile: &Profile, settings: &TunnelSettings, owner: User) -> Claims {
         excluded_routes: settings.excluded_routes.clone(),
         full_tunnel: settings.full_tunnel,
         dns_domains: settings.dns.match_domains.clone(),
+        routed_domains: crate::dnsproxy::routed(profile, settings).iter().map(|d| d.base().to_owned()).collect(),
         allow_overlap: profile.allow_route_overlap,
         related: profile.via.clone(),
         gateway: match settings.gateway {
@@ -994,8 +1029,18 @@ fn claims(profile: &Profile, settings: &TunnelSettings, owner: User) -> Claims {
 /// Applies the user's per-profile overrides on top of what the gateway pushed.
 /// A split tunnel whose DNS servers no name goes to: without domains (none
 /// pushed, none in the profile), its internal names do not resolve.
+///
+/// Nor may a gateway take every name of a split tunnel (as for top-level
+/// domains, see `apply_profile`): what it asked for is said.
 fn unused_dns(settings: &TunnelSettings) -> Option<String> {
     let dns = &settings.dns;
+    if dns.all_names && !settings.full_tunnel && !dns.servers.is_empty() {
+        return Some(
+            "this VPN wants all DNS queries to go through it, but only those for its own domains do: the others \
+             still go to your usual DNS servers (full_tunnel = true sends everything through the VPN)"
+                .to_owned(),
+        );
+    }
     let unused = !settings.full_tunnel
         && !dns.servers.is_empty()
         && dns.match_domains.is_empty()
@@ -1072,6 +1117,7 @@ fn apply_profile(profile: &Profile, mut settings: TunnelSettings) -> anyhow::Res
             keep
         });
     }
+    follow_domain_rules(profile, &mut settings.domain_rules);
     settings.dns.servers.retain(|server| {
         let keep = match server {
             IpAddr::V4(v4) => {
@@ -1094,7 +1140,11 @@ fn apply_profile(profile: &Profile, mut settings: TunnelSettings) -> anyhow::Res
         settings.dns.servers.truncate(MAX_DNS_SERVERS);
     }
     // Routes by domain alone are enough: they come as names resolve.
-    if !settings.full_tunnel && settings.routes.is_empty() && profile.included_domains().is_empty() {
+    if !settings.full_tunnel
+        && settings.routes.is_empty()
+        && profile.included_domains().is_empty()
+        && settings.domain_rules.included.is_empty()
+    {
         bail!("the gateway pushed no routes; set `routes` or `full_tunnel = true` in the profile");
     }
     // The tunnel's DNS servers are reached through the tunnel, never in
@@ -1117,6 +1167,44 @@ fn apply_profile(profile: &Profile, mut settings: TunnelSettings) -> anyhow::Res
         }
     }
     Ok(settings)
+}
+
+/// Keeps the gateway's domains routed by name that this session follows:
+/// none unless the profile says so, and at most what a profile may have.
+fn follow_domain_rules(profile: &Profile, rules: &mut vpn_core::DomainRules) {
+    if rules.is_empty() {
+        return;
+    }
+    let session = &profile.name;
+    if !profile.follows_gateway_domains() {
+        tracing::info!(
+            session,
+            "the gateway has rules by domain, not followed (gateway_domains in the profile): {} kept outside the VPN, {} \
+             through it",
+            rules.excluded.len(),
+            rules.included.len()
+        );
+        *rules = Default::default();
+        return;
+    }
+    if profile.routes.is_some() && !rules.included.is_empty() {
+        tracing::info!(session, "the profile's own networks replace the domains the gateway sends through the VPN");
+        rules.included.clear();
+    }
+    let room = MAX_DYNAMIC_DOMAINS.saturating_sub(profile.excluded_domains.len() + profile.included_domains().len());
+    for list in [&mut rules.excluded, &mut rules.included] {
+        list.retain(|d| {
+            let keep = pushed_domain_acceptable(d.base());
+            if !keep {
+                tracing::warn!(session, "ignoring the gateway's rule for the domain {d}");
+            }
+            keep
+        });
+        if list.len() > room {
+            tracing::warn!(session, "following the first {room} of the gateway's {} rules by domain", list.len());
+            list.truncate(room);
+        }
+    }
 }
 
 /// Domains a gateway may push: at least two labels, and not a whole
@@ -1305,6 +1393,7 @@ mod tests {
 
     fn settings(routes: &[&str], full_tunnel: bool, domains: &[&str]) -> TunnelSettings {
         TunnelSettings {
+            domain_rules: Default::default(),
             address: Ipv4Addr::new(10, 0, 0, 2),
             mtu: 1354,
             routes: routes.iter().map(|r| r.parse().unwrap()).collect(),
@@ -1314,6 +1403,7 @@ mod tests {
                 servers: vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 53))],
                 search_domains: domains.iter().map(|d| d.to_string()).collect(),
                 match_domains: domains.iter().map(|d| d.to_string()).collect(),
+                all_names: false,
             },
             gateway: IpAddr::V4(Ipv4Addr::new(203, 0, 113, 1)),
         }
@@ -1544,6 +1634,47 @@ mod tests {
     }
 
     #[test]
+    fn rules_by_domain_of_the_gateway() {
+        let mut s = settings(&[], true, &[]);
+        s.domain_rules.excluded = ["*.zoom.us", "*.com", "*.home.arpa"].map(|d| d.parse().unwrap()).to_vec();
+        s.domain_rules.included = vec!["*.saas.example".parse().unwrap()];
+        let shown = announced(&s);
+        assert_eq!(
+            (shown.excluded_domains.len(), shown.included_domains.as_slice()),
+            (3, &["*.saas.example".into()][..])
+        );
+
+        // Not asked for: nothing of routes by domain runs.
+        let off = profile(serde_json::json!({}));
+        let kept = apply_profile(&off, s.clone()).unwrap();
+        assert!(kept.domain_rules.is_empty() && !crate::dnsproxy::needed(&off, &kept));
+
+        let anyconnect = |extra: &str| -> Profile {
+            let text = format!(
+                "name = \"t\"\nprotocol = \"anyconnect\"\nhost = \"h.example\"\ngateway_domains = true\n{extra}"
+            );
+            toml::from_str(&text).unwrap()
+        };
+        // Followed, but not for names everyone uses.
+        let on = anyconnect("excluded_domains = [\"*.zoom.us\", \"own.example\"]");
+        let kept = apply_profile(&on, s.clone()).unwrap();
+        assert_eq!(kept.domain_rules.excluded, ["*.zoom.us".parse().unwrap()]);
+        let plan = crate::dnsproxy::plan(&on, &kept, &["192.168.1.1:53".parse().unwrap()]).unwrap().unwrap();
+        assert_eq!(plan.domains, ["own.example", "zoom.us"], "the profile's and the gateway's");
+
+        // The profile's own networks replace what the gateway sends through.
+        let kept = apply_profile(&anyconnect("routes = [\"10.0.0.0/8\"]"), s.clone()).unwrap();
+        assert!(kept.domain_rules.included.is_empty());
+        s.full_tunnel = false;
+        let kept = apply_profile(&anyconnect(""), s.clone()).unwrap();
+        assert_eq!(kept.domain_rules.included.len(), 1, "enough without any network");
+
+        s.domain_rules.included = (0..300).map(|i| format!("*.d{i}.example").parse().unwrap()).collect();
+        let kept = apply_profile(&anyconnect("extra_routes = [\"own.example\"]"), s).unwrap();
+        assert_eq!(kept.domain_rules.included.len(), MAX_DYNAMIC_DOMAINS - 1);
+    }
+
+    #[test]
     fn what_the_gateway_announced() {
         let mut s = settings(&["0.0.0.0/0", "10.0.0.0/8"], false, &["corp.example"]);
         s.dns.search_domains = vec!["corp.example".into(), "lab.example".into()];
@@ -1668,6 +1799,12 @@ mod tests {
         let split = apply_profile(&profile(serde_json::json!({})), settings(&["10.0.0.0/8"], false, &[])).unwrap();
         assert!(!split.dns.servers.is_empty(), "{split:?}");
         assert!(unused_dns(&split).is_some());
+        let mut all = settings(&["10.0.0.0/8"], false, &["corp.example"]);
+        assert!(unused_dns(&all).is_none());
+        all.dns.all_names = true;
+        assert!(unused_dns(&all).unwrap().contains("all DNS queries"));
+        let full = profile(serde_json::json!({ "full_tunnel": true }));
+        assert!(unused_dns(&apply_profile(&full, all).unwrap()).is_none());
         let named = profile(serde_json::json!({ "dns_domains": ["corp.example"] }));
         assert!(unused_dns(&apply_profile(&named, settings(&["10.0.0.0/8"], false, &[])).unwrap()).is_none());
         assert!(

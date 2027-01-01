@@ -198,6 +198,8 @@ const IDENTIFYING: &[&str] = &[
     "client_cert",
     "client_key",
     "realm",
+    "group",
+    "user_group",
     "static_key",
     "public_key",
     "local_public_key",

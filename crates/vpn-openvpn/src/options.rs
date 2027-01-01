@@ -187,6 +187,7 @@ impl Pushed {
         cap(&mut domains, MAX_DOMAINS, "DNS domains");
         let full_tunnel = self.redirect_gateway;
         Ok(TunnelSettings {
+            domain_rules: Default::default(),
             address,
             mtu: self.tun_mtu.map_or(TUNNEL_MTU, |m| m.clamp(576, TUNNEL_MTU)),
             routes,
@@ -196,6 +197,7 @@ impl Pushed {
                 servers,
                 match_domains: if full_tunnel { Vec::new() } else { domains.clone() },
                 search_domains: domains,
+                all_names: false,
             },
             gateway,
         })

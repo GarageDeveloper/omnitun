@@ -21,6 +21,9 @@ pub struct Claims {
     pub excluded_routes: Vec<Ipv4Net>,
     pub full_tunnel: bool,
     pub dns_domains: Vec<String>,
+    /// Domains whose names are routed as they resolve: the system sends
+    /// them to this session's DNS proxy, whatever other session has them.
+    pub routed_domains: Vec<String>,
     /// Accept routes that overlap another session's (the more specific
     /// route wins; for identical routes the first session keeps them).
     pub allow_overlap: bool,
@@ -38,6 +41,14 @@ impl Claims {
     /// What the session sends into its tunnel: everything for a full tunnel.
     fn tunneled(&self) -> Vec<Ipv4Net> {
         if self.full_tunnel { vec![Ipv4Net::default()] } else { self.routes.clone() }
+    }
+
+    /// The domain of this session whose names `routed`, a domain another
+    /// session routes by name, would take.
+    fn taken_by(&self, routed: &str) -> Option<String> {
+        let routed = normalize(routed);
+        let mut ours = self.dns_domains.iter().chain(&self.routed_domains).map(|d| normalize(d));
+        ours.find(|d| *d == routed || is_subdomain(&routed, d))
     }
 }
 
@@ -135,6 +146,19 @@ impl Registry {
                 }
                 warnings.push(format!("{other} routes {address} (a domain) through its tunnel; {other} keeps it"));
             }
+            // Nor may one user's rules take names of another user's VPN.
+            let taken = claims.routed_domains.iter().find_map(|d| Some((d, theirs.taken_by(d)?)));
+            let takes = theirs.routed_domains.iter().find_map(|d| Some((d, claims.taken_by(d)?)));
+            let ours = taken.is_some();
+            if let Some((routed, domain)) = taken.or(takes) {
+                if !trusted {
+                    return Err(conflict(format!("the rule for {routed} takes names of {domain}, another user's VPN")));
+                }
+                warnings.push(match ours {
+                    true => format!("the rule for the domain {routed} takes names of {domain} from {other}"),
+                    false => format!("{other}'s rule for the domain {routed} takes names of {domain}"),
+                });
+            }
             for ours in &claims.dns_domains {
                 for domain in &theirs.dns_domains {
                     let (a, b) = (normalize(ours), normalize(domain));
@@ -151,6 +175,15 @@ impl Registry {
             }
         }
         Ok(warnings)
+    }
+
+    /// The other session, and its domain, whose names `routed` would take
+    /// if session `name` routed it.
+    pub fn domain_owner(&self, name: &str, routed: &str) -> Option<(String, String)> {
+        self.active.iter().filter(|(key, _)| key.as_str() != name).find_map(|(key, theirs)| {
+            let domain = theirs.taken_by(routed)?;
+            Some((if theirs.name.is_empty() { key.clone() } else { theirs.name.clone() }, domain))
+        })
     }
 
     /// Records `address`, routed by domain for session `name`, unless it
@@ -250,6 +283,7 @@ mod tests {
             routes: routes.iter().map(|r| r.parse().unwrap()).collect(),
             excluded_routes: Vec::new(),
             full_tunnel: full,
+            routed_domains: Vec::new(),
             dns_domains: domains.iter().map(|d| d.to_string()).collect(),
             allow_overlap: false,
             related: Vec::new(),
@@ -518,5 +552,34 @@ mod tests {
         let mut reg = Registry::default();
         reg.insert("a", claims(&["10.0.0.0/8"], true, &["corp.example"]));
         assert!(reg.check("a", &claims(&["10.0.0.0/8"], true, &["corp.example"])).is_ok());
+    }
+
+    /// A rule by domain does not silently take another VPN's names.
+    #[test]
+    fn rules_by_domain_and_other_sessions_names() {
+        let mut reg = Registry::default();
+        reg.insert("b", claims(&["10.0.0.0/8"], false, &["corp.example"]));
+        for (rule, taken) in [
+            ("corp.example", true),
+            ("HR.corp.example.", true),
+            ("example", false),
+            ("notcorp.example", false),
+            ("zoom.us", false),
+        ] {
+            assert_eq!(reg.domain_owner("a", rule).is_some(), taken, "{rule}");
+            assert!(reg.domain_owner("b", rule).is_none(), "its own");
+            let mut a = claims(&[], true, &[]);
+            a.routed_domains = vec![rule.into()];
+            let warned = |w: Vec<String>| w.iter().any(|w| w.contains("rule for the domain"));
+            assert_eq!(warned(reg.check("a", &a).unwrap()), taken, "{rule}");
+            // The other way round: connected first.
+            let mut other = Registry::default();
+            other.insert("a", a.clone());
+            let mut b = claims(&["10.0.0.0/8"], false, &["corp.example"]);
+            b.allow_overlap = true;
+            assert_eq!(warned(other.check("b", &b).unwrap()), taken, "{rule}, first");
+            a.owner = User::uid(502);
+            assert_eq!(reg.check("a", &a).is_err(), taken, "{rule}, another user's");
+        }
     }
 }

@@ -6,7 +6,7 @@ import SecurityInterface
 import SwiftUI
 import VPNClientCore
 
-private struct Header: View {
+struct PromptHeader: View {
     let symbol: String
     let title: String
     let subtitle: String
@@ -41,7 +41,7 @@ struct SecretPromptView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Header(symbol: "lock.fill", title: String(localized: "Connecting to \(profile)"), subtitle: prompt.message)
+            PromptHeader(symbol: "lock.fill", title: String(localized: "Connecting to \(profile)"), subtitle: prompt.message)
             SecureField(isKey ? String(localized: "Pre-shared key") : String(localized: "Password"), text: $value)
                 .textFieldStyle(.roundedBorder)
             if isKey {
@@ -63,17 +63,31 @@ struct SecretPromptView: View {
     }
 }
 
-/// A visible value (user name, other questions); never remembered.
+/// A visible value (user name, a choice, other questions); never remembered.
 struct TextPromptView: View {
     let profile: String
     let prompt: Prompt
     let reply: (Prompts.Answer?) -> Void
-    @State private var value = ""
+    @State private var value: String
+
+    init(profile: String, prompt: Prompt, reply: @escaping (Prompts.Answer?) -> Void) {
+        self.profile = profile
+        self.prompt = prompt
+        self.reply = reply
+        _value = State(initialValue: prompt.choices.first ?? "")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Header(symbol: "person.crop.circle", title: String(localized: "Connecting to \(profile)"), subtitle: prompt.message)
-            TextField("", text: $value).textFieldStyle(.roundedBorder)
+            PromptHeader(symbol: "person.crop.circle", title: String(localized: "Connecting to \(profile)"), subtitle: prompt.message)
+            if prompt.choices.isEmpty {
+                TextField("", text: $value).textFieldStyle(.roundedBorder)
+            } else {
+                Picker("", selection: $value) {
+                    ForEach(prompt.choices, id: \.self) { Text(verbatim: $0).tag($0) }
+                }
+                .labelsHidden()
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { reply(nil) }.keyboardShortcut(.cancelAction)
@@ -99,7 +113,7 @@ struct CodePromptView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let since = waitingSince {
-                Header(symbol: "iphone.radiowaves.left.and.right", title: String(localized: "Approve on your phone"),
+                PromptHeader(symbol: "iphone.radiowaves.left.and.right", title: String(localized: "Approve on your phone"),
                        subtitle: "FortiToken Mobile · \(profile)")
                 TimelineView(.periodic(from: since, by: 1)) { context in
                     let elapsed = Int(context.date.timeIntervalSince(since))
@@ -107,7 +121,7 @@ struct CodePromptView: View {
                         .monospacedDigit().foregroundStyle(.secondary)
                 }
             } else {
-                Header(symbol: "number.square", title: String(localized: "Verification code"), subtitle: "\(profile) · \(prompt.message)")
+                PromptHeader(symbol: "number.square", title: String(localized: "Verification code"), subtitle: "\(profile) · \(prompt.message)")
                 if prompt.digits > 0 {
                     TextField(String(repeating: "0", count: Int(prompt.digits)), text: $code)
                         .textFieldStyle(.roundedBorder)
@@ -151,7 +165,7 @@ struct BrowserView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Header(symbol: "safari", title: String(localized: "Sign in with your browser"),
+            PromptHeader(symbol: "safari", title: String(localized: "Sign in with your browser"),
                    subtitle: String(localized: "\(profile) · finish signing in on the page that just opened. This window closes by itself."))
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
@@ -199,7 +213,7 @@ struct TrustView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Header(symbol: "checkmark.shield", title: String(localized: "Check the server's identity"),
+            PromptHeader(symbol: "checkmark.shield", title: String(localized: "Check the server's identity"),
                    subtitle: String(localized: "\(brand.product) cannot verify the certificate of \(certificate.host)\(reason). This is common with a FortiGate that uses its factory certificate. Compare the fingerprint below with the one given by your IT department."))
             VStack(alignment: .leading, spacing: 4) {
                 Text("SHA-256").font(.caption).foregroundStyle(.secondary)
@@ -241,7 +255,7 @@ struct CertificateChangedView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Header(symbol: "exclamationmark.shield.fill", title: String(localized: "The server's certificate changed"),
+            PromptHeader(symbol: "exclamationmark.shield.fill", title: String(localized: "The server's certificate changed"),
                    subtitle: String(localized: "\(presented.host) no longer presents the certificate you approved for \(profile). This can be a normal renewal, or an attempt to intercept your connection. Do not go on without confirmation from your IT department."))
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
                 ForEach(pinned, id: \.self) { pin in
@@ -288,7 +302,7 @@ struct ReplaceCertificateView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Header(symbol: "checkmark.shield", title: String(localized: "Trust the new certificate"),
+            PromptHeader(symbol: "checkmark.shield", title: String(localized: "Trust the new certificate"),
                    subtitle: String(localized: "Type the first 8 characters of the new fingerprint, as your IT department gave it to you."))
             Text(verbatim: grouped(presented.sha256))
                 .font(.system(.caption, design: .monospaced))

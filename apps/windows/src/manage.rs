@@ -193,7 +193,7 @@ pub fn parse_list(text: String) -> Vec<ListEntry> {
 
 /// What a source of profiles holds; nothing is written. `source`:
 /// `forticlient`, `openvpn` (a file), `wireguard` (a file), `viscosity`,
-/// `openvpn-connect`.
+/// `openvpn-connect`, `anyconnect` (a file, or those installed).
 #[tauri::command]
 pub async fn import_preview(source: String, path: Option<String>) -> Result<Vec<ImportedProfile>> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -202,6 +202,7 @@ pub async fn import_preview(source: String, path: Option<String>) -> Result<Vec<
             "forticlient" => client.import_forticlient(path),
             "viscosity" => client.import_viscosity(path),
             "openvpn-connect" => client.import_openvpn_connect(path),
+            "anyconnect" => client.import_anyconnect(path),
             "openvpn" => client.import_openvpn(path.ok_or("no file")?),
             "wireguard" => client.import_wireguard(path.ok_or("no file")?).map(|p| vec![p]),
             other => return Err(format!("unknown source {other}")),

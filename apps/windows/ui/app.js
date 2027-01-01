@@ -267,7 +267,10 @@ function askPrompt(p) {
     const hidden = p.kind === "secret" || p.kind === "otp";
     input.type = hidden ? "password" : "text";
     input.inputMode = p.digits ? "numeric" : "text";
-    input.hidden = p.kind === "confirm";
+    const choice = document.getElementById("prompt-choice");
+    choice.replaceChildren(...p.choices.map((c) => new Option(c, c)));
+    choice.hidden = !p.choices.length;
+    input.hidden = p.kind === "confirm" || !choice.hidden;
     input.value = "";
     const remember = document.getElementById("prompt-remember");
     document.getElementById("prompt-remember-row").hidden = p.keep !== "choice";
@@ -275,7 +278,7 @@ function askPrompt(p) {
     remember.checked = true;
     dialog.onclose = async () => {
       const ok = dialog.returnValue === "ok";
-      const value = ok ? (p.kind === "confirm" ? "yes" : input.value) : null;
+      const value = ok ? (p.kind === "confirm" ? "yes" : choice.hidden ? input.value : choice.value) : null;
       input.value = "";
       await invoke("answer", { id: p.id, value, remember: p.keep === "key" || (p.keep === "choice" && remember.checked) });
       resolve();
@@ -283,6 +286,7 @@ function askPrompt(p) {
     dialog.returnValue = "cancel";
     dialog.showModal();
     if (!input.hidden) input.focus();
+    else if (!choice.hidden) choice.focus();
   });
 }
 

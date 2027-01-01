@@ -492,6 +492,7 @@ struct ManageView: View {
                         Button("OpenVPN") { editing.startNew(.openVpn) }
                         Button("L2TP over IPsec") { editing.startNew(.l2tp) }
                         Button("WireGuard") { editing.startNew(.wireGuard) }
+                        Button("AnyConnect (Cisco, ocserv), experimental") { editing.startNew(.anyConnect) }
                         Divider()
                         Button("New Folder…") { editing.newFolder(in: editing.selectedFolder) }
                     } label: {
@@ -513,9 +514,11 @@ struct ManageView: View {
                         Button("From All Other VPN Apps…") { Windows.shared.showSetup(model: model) }
                         Divider()
                         Button("OpenVPN or WireGuard File (.ovpn, .conf)…") { Windows.shared.importOpenVpn(model: model) }
+                        Button("AnyConnect Profile (.xml)…") { Windows.shared.importAnyConnectFile(model: model) }
                         Button("From FortiClient…") { Windows.shared.showImport(model: model) }
                         Button("From Viscosity…") { Windows.shared.showViscosityImport(model: model) }
                         Button("From OpenVPN Connect…") { Windows.shared.showOpenVpnConnectImport(model: model) }
+                        Button("From AnyConnect…") { Windows.shared.showAnyConnectImport(model: model) }
                         Button("From System Settings…") { Windows.shared.showMacImport(model: model) }
                     }
                     .fixedSize()
@@ -682,6 +685,7 @@ func kindName(_ protocolName: String) -> String {
     case "openvpn": "OpenVPN"
     case "l2tp": "L2TP"
     case "wireguard": "WireGuard"
+    case "anyconnect": "AnyConnect"
     default: String(localized: "SSL VPN")
     }
 }
@@ -692,6 +696,7 @@ func kindName(_ kind: VpnKind) -> String {
     case .openVpn: "OpenVPN"
     case .l2tp: "L2TP"
     case .wireGuard: "WireGuard"
+    case .anyConnect: "AnyConnect"
     case .fortiSsl: String(localized: "SSL VPN")
     }
 }
@@ -1019,6 +1024,11 @@ private struct GeneralTab: View {
                     TextField(form.kind == .ipsec ? "Remote Gateway" : "Server", text: $form.host,
                               prompt: Text(verbatim: "vpn.example.com"))
                 }
+                if form.kind == .anyConnect {
+                    TextField("Port", text: port($form.port), prompt: Text(verbatim: "443"))
+                    Text("Experimental: tested with Meraki MX and ocserv gateways, not with others yet.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             if form.kind == .openVpn {
                 OpenVpnServersSection(servers: $form.servers)
@@ -1085,6 +1095,8 @@ private struct GeneralTab: View {
                 L2tpSections(editing: editing, form: $form, advanced: $advanced)
             } else if form.kind == .wireGuard {
                 WireGuardSections(editing: editing, form: $form, advanced: $advanced)
+            } else if form.kind == .anyConnect {
+                AnyConnectSections(editing: editing, form: $form, advanced: $advanced)
             } else {
                 Section {
                     Picker("Method", selection: $form.saml) {
@@ -1119,6 +1131,39 @@ private struct GeneralTab: View {
         }
         .formStyle(.grouped)
         .onAppear { advanced = false }
+    }
+}
+
+private struct AnyConnectSections: View {
+    @ObservedObject var editing: ProfileEditing
+    @Binding var form: ProfileForm
+    @Binding var advanced: Bool
+
+    var body: some View {
+        Section {
+            TextField("User Name", text: optional($form.username))
+            Toggle("Save the password in the Keychain", isOn: $form.savePassword)
+            if form.savePassword {
+                SecretField(editing: editing, key: "password", label: "Password")
+            }
+            Text("The server chooses how you log in. If it uses a web page (SAML), these fields are not used.")
+                .font(.caption).foregroundStyle(.secondary)
+            TextField("Group", text: optional($form.group), prompt: Text("Asked at connection"))
+                .help("The group to choose when the gateway offers several.")
+        }
+        Section {
+            DisclosureGroup("Advanced Options", isExpanded: $advanced) {
+                TextField("Group in the Address", text: optional($form.userGroup), prompt: Text("Optional"))
+                    .help("What follows the server's name in the address given by your IT department: “staff” in vpn.example.com/staff.")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Trusted certificate fingerprints (SHA-256, one per line)")
+                    TextEditor(text: lines($form.trustedCertificates))
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(minHeight: 44)
+                }
+            }
+        }
+        ClientCertificateSection(form: $form, filesInProfile: form.hasClientCertificate)
     }
 }
 
@@ -2049,6 +2094,8 @@ private struct NetworkTab: View {
     @ViewBuilder private var announcedSection: some View {
         Section("Announced by the gateway") {
             if let announced {
+                let excluded = announced.excludedDomains ?? []
+                let included = announced.includedDomains ?? []
                 Text("Last connection, \(announced.at.formatted(date: .abbreviated, time: .shortened))")
                     .font(.caption).foregroundStyle(.secondary)
                 if announced.fullTunnel {
@@ -2067,7 +2114,18 @@ private struct NetworkTab: View {
                         Text(verbatim: domain).font(.body.monospaced())
                     }
                 }
-                if !announced.fullTunnel && announced.routes.isEmpty && announced.dnsDomains.isEmpty {
+                ForEach(excluded, id: \.self) { domain in
+                    LabeledContent { Text("domain outside the VPN").foregroundStyle(.secondary) } label: {
+                        Text(verbatim: domain).font(.body.monospaced())
+                    }
+                }
+                ForEach(included, id: \.self) { domain in
+                    LabeledContent { Text("domain through the VPN").foregroundStyle(.secondary) } label: {
+                        Text(verbatim: domain).font(.body.monospaced())
+                    }
+                }
+                if !announced.fullTunnel && announced.routes.isEmpty && announced.dnsDomains.isEmpty
+                    && excluded.isEmpty && included.isEmpty {
                     Text("Nothing").foregroundStyle(.secondary)
                 }
             } else {
@@ -2090,6 +2148,13 @@ private struct NetworkTab: View {
             }
             if form.tunnelMode == .automatic {
                 announcedSection
+            }
+            // The profile's own networks replace the gateway's rules.
+            if form.kind == .anyConnect && (form.tunnelMode != .split || form.routes == nil) {
+                Section {
+                    Toggle("Follow the gateway's rules by domain", isOn: $form.gatewayDomains)
+                    caption("Some gateways name domains to keep outside the VPN, or to send through it. Off, they are only listed in “Announced by the gateway”.")
+                }
             }
             if form.tunnelMode == .split {
                 Section {

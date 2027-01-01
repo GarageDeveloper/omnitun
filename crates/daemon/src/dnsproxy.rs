@@ -1,6 +1,7 @@
 //! The daemon's side of a session's DNS proxy, for routes by domain (#37):
 //! only for a session whose profile lists domains for its mode (included
-//! in a split tunnel, excluded from a full one). The proxy is the engine
+//! in a split tunnel, excluded from a full one), or follows those of its
+//! gateway. The proxy is the engine
 //! binary, unprivileged and sandboxed, given the sockets bound here; what
 //! it reports is checked against the session's domains before anything is
 //! routed. If it fails, the session goes on with its DNS as without it.
@@ -39,19 +40,32 @@ impl Plan {
     }
 }
 
+/// Whether the session may need a proxy: domains of the profile, or of the
+/// gateway when the profile follows them (`apply_profile` drops the others).
+pub fn needed(profile: &Profile, settings: &TunnelSettings) -> bool {
+    profile.routes_by_domain() || !settings.domain_rules.is_empty()
+}
+
+/// The domains routed by name in this session: those of its mode.
+pub fn routed(profile: &Profile, settings: &TunnelSettings) -> Vec<DomainPattern> {
+    let rules = &settings.domain_rules;
+    let mut routed: Vec<DomainPattern> = if settings.full_tunnel {
+        profile.excluded_domains.iter().map(|d| &d.value).chain(&rules.excluded).cloned().collect()
+    } else {
+        profile.included_domains().into_iter().chain(&rules.included).cloned().collect()
+    };
+    routed.sort();
+    routed.dedup();
+    routed
+}
+
 /// The proxy for `profile` connected with `settings`, relaying to the
 /// tunnel's servers for its domains and to `previous` (the resolvers in
 /// place before) for the rest; none without domains for this mode.
 pub fn plan(profile: &Profile, settings: &TunnelSettings, previous: &[SocketAddr]) -> anyhow::Result<Option<Plan>> {
-    let mut routed: Vec<DomainPattern> = if settings.full_tunnel {
-        profile.excluded_domains.iter().map(|d| d.value.clone()).collect()
-    } else {
-        profile.included_domains().into_iter().cloned().collect()
-    };
-    routed.sort();
-    routed.dedup();
+    let routed = routed(profile, settings);
     if routed.is_empty() {
-        if profile.routes_by_domain() {
+        if needed(profile, settings) {
             let mode = if settings.full_tunnel { "a full tunnel" } else { "a split tunnel" };
             tracing::info!(session = profile.name, "its domains are not for {mode}: none routed");
         }
@@ -316,6 +330,7 @@ mod tests {
 
     fn settings(full: bool, servers: &[&str], domains: &[&str]) -> TunnelSettings {
         TunnelSettings {
+            domain_rules: Default::default(),
             address: Ipv4Addr::new(10, 0, 0, 2),
             mtu: 1400,
             routes: vec![],
@@ -325,6 +340,7 @@ mod tests {
                 servers: servers.iter().map(|s| s.parse().unwrap()).collect(),
                 search_domains: vec![],
                 match_domains: domains.iter().map(|d| d.to_string()).collect(),
+                all_names: false,
             },
             gateway: "203.0.113.1".parse().unwrap(),
         }

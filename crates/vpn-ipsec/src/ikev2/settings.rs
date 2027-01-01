@@ -68,6 +68,7 @@ pub fn build(msg: &Message, gateway: Ipv4Addr) -> anyhow::Result<TunnelSettings>
     cap(&mut domains, MAX_DOMAINS, "DNS domains");
     let full_tunnel = routes.iter().any(|r| r.prefix_len() == 0);
     Ok(TunnelSettings {
+        domain_rules: Default::default(),
         address,
         mtu: TUNNEL_MTU,
         routes,
@@ -77,6 +78,7 @@ pub fn build(msg: &Message, gateway: Ipv4Addr) -> anyhow::Result<TunnelSettings>
             servers,
             match_domains: if full_tunnel { Vec::new() } else { domains.clone() },
             search_domains: domains,
+            all_names: false,
         },
         gateway: IpAddr::V4(gateway),
     })

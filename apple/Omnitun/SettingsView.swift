@@ -48,7 +48,7 @@ private struct AboutView: View {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 96, height: 96)
             Text(verbatim: brand.product).font(.title.bold())
             Text(String(localized: "Version \(version)")).foregroundStyle(.secondary).textSelection(.enabled)
-            Text("A VPN client for FortiGate SSL VPN, IPsec, OpenVPN, L2TP and WireGuard, several at a time.")
+            Text("A VPN client for FortiGate SSL VPN, IPsec, OpenVPN, L2TP, WireGuard and AnyConnect, several at a time.")
                 .multilineTextAlignment(.center)
             if let source {
                 Link("Source Code on GitHub", destination: source).font(.callout)
@@ -81,6 +81,7 @@ private struct GeneralSettings: View {
     @State private var notifyFailures = Settings.notifyFailures
     @State private var language = Settings.language
     @State private var checkUpdates = Updates.shared.checksAutomatically
+    @State private var loginSessions = hasLoginSessions()
     private let startedWith = Settings.language
 
     var body: some View {
@@ -100,6 +101,20 @@ private struct GeneralSettings: View {
                     Toggle("Check for updates every day", isOn: $checkUpdates)
                         .onChange(of: checkUpdates) { _, on in Updates.shared.checksAutomatically = on }
                     Button("Check for Updates Now") { Updates.shared.checkNow() }
+                }
+            }
+            if loginSessions {
+                Section("Browser Logins") {
+                    Button("Forget the Sessions") {
+                        do {
+                            try forgetLoginSessions()
+                        } catch {
+                            Windows.shared.alert(String(localized: "Cannot forget the sessions"), describe(error))
+                        }
+                        loginSessions = hasLoginSessions()
+                    }
+                    Text("Chrome or Edge keeps the session of a VPN’s web login, apart from your own, so that the next login is shorter. Forgotten, it starts again from nothing.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Section("Language") {

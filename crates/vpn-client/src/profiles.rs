@@ -264,6 +264,7 @@ impl ProfileStore {
         let name = profile.name.clone();
         match &mut profile.protocol {
             vpn_core::ProtocolConfig::FortiSsl(p) => p.trusted_cert = fingerprints.to_vec(),
+            vpn_core::ProtocolConfig::AnyConnect(p) => p.trusted_cert = fingerprints.to_vec(),
             vpn_core::ProtocolConfig::Ipsec(p) if p.gateway_auth == vpn_core::GatewayAuth::Certificate => {
                 p.trusted_cert = fingerprints.to_vec();
             }

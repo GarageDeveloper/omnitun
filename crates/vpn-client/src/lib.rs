@@ -14,6 +14,7 @@ pub mod secrets;
 pub mod service_log;
 pub mod session;
 pub mod vpnprofile;
+pub mod web_login;
 
 pub use daemon::Daemon;
 pub use profiles::ProfileStore;

@@ -266,6 +266,7 @@ fn make_engine(profile: &Profile) -> Box<dyn Engine> {
         ProtocolConfig::OpenVpn(p) => Box::new(vpn_openvpn::OpenVpnEngine::new(p.clone())),
         ProtocolConfig::L2tp(p) => Box::new(vpn_l2tp::L2tpEngine::new(p.clone())),
         ProtocolConfig::WireGuard(p) => Box::new(vpn_wireguard::WireGuardEngine::new(p.clone())),
+        ProtocolConfig::AnyConnect(p) => Box::new(vpn_anyconnect::AnyConnectEngine::new(p.clone())),
     }
 }
 

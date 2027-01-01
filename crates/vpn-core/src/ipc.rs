@@ -267,6 +267,12 @@ pub struct Announced {
     pub routes: Vec<String>,
     /// Its DNS domains.
     pub dns_domains: Vec<String>,
+    /// Domains to keep outside a full tunnel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_domains: Vec<String>,
+    /// Domains to send through a split tunnel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub included_domains: Vec<String>,
 }
 
 /// An address routed by domain.

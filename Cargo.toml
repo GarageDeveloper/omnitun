@@ -16,6 +16,7 @@ vpn-ipsec = { path = "crates/vpn-ipsec" }
 vpn-openvpn = { path = "crates/vpn-openvpn" }
 vpn-l2tp = { path = "crates/vpn-l2tp" }
 vpn-wireguard = { path = "crates/vpn-wireguard" }
+vpn-anyconnect = { path = "crates/vpn-anyconnect" }
 vpn-tls = { path = "crates/vpn-tls" }
 vpn-client = { path = "crates/vpn-client" }
 vpn-dnsproxy = { path = "crates/vpn-dnsproxy" }
