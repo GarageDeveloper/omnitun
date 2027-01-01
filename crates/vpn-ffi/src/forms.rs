@@ -21,6 +21,8 @@ pub enum VpnKind {
     /// L2TP over IPsec.
     L2tp,
     WireGuard,
+    /// Cisco AnyConnect / Secure Client SSL VPN, ocserv.
+    AnyConnect,
 }
 
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -115,6 +117,13 @@ pub struct ProfileForm {
     /// Certificate files referenced by the profile, or a PEM certificate
     /// and key from an OpenVPN import (not editable here).
     pub has_client_certificate: bool,
+    // AnyConnect
+    /// The path of the gateway's address, which selects a group.
+    pub user_group: Option<String>,
+    /// Follow the gateway's rules by domain.
+    pub gateway_domains: bool,
+    /// The group to choose when the gateway lists some; asked when empty.
+    pub group: Option<String>,
     // IPsec (also the IPsec side of L2TP: identities, proposals,
     // lifetimes, DPD, legacy algorithms)
     pub ike_version: u8,
@@ -267,6 +276,7 @@ impl ProfileForm {
             (Some(p), VpnKind::OpenVpn) if matches!(p.protocol, ProtocolConfig::OpenVpn(_)) => p.clone(),
             (Some(p), VpnKind::L2tp) if matches!(p.protocol, ProtocolConfig::L2tp(_)) => p.clone(),
             (Some(p), VpnKind::WireGuard) if matches!(p.protocol, ProtocolConfig::WireGuard(_)) => p.clone(),
+            (Some(p), VpnKind::AnyConnect) if matches!(p.protocol, ProtocolConfig::AnyConnect(_)) => p.clone(),
             // Another type: the protocol starts afresh, the profile keeps its
             // id, folder and other settings (its secrets stay bound to the
             // old server).
@@ -293,6 +303,19 @@ impl ProfileForm {
                 p.username = text(&self.username);
                 p.realm = text(&self.realm);
                 p.auth = if self.saml { FortiSslAuth::Saml { port: self.saml_port } } else { FortiSslAuth::Password };
+                p.trusted_cert = fingerprints(&self.trusted_certificates)?;
+                p.client_certificate = text(&self.client_certificate);
+                if p.client_certificate.is_some() {
+                    (p.client_cert, p.client_key, p.client_cert_pem, p.client_key_pem) = (None, None, None, None);
+                }
+            }
+            ProtocolConfig::AnyConnect(p) => {
+                p.host = self.host.trim().to_owned();
+                p.port = self.port;
+                p.username = text(&self.username);
+                p.gateway_domains = self.gateway_domains;
+                p.user_group = text(&self.user_group).map(|g| g.trim_matches('/').to_owned()).filter(|g| !g.is_empty());
+                p.group = text(&self.group);
                 p.trusted_cert = fingerprints(&self.trusted_certificates)?;
                 p.client_certificate = text(&self.client_certificate);
                 if p.client_certificate.is_some() {
@@ -732,6 +755,7 @@ fn empty_profile(kind: VpnKind) -> &'static str {
         VpnKind::Ipsec => "name = \"\"\nprotocol = \"ipsec\"\ngateway = \"\"",
         VpnKind::OpenVpn => "name = \"\"\nprotocol = \"openvpn\"\nremotes = []",
         VpnKind::L2tp => "name = \"\"\nprotocol = \"l2tp\"\ngateway = \"\"",
+        VpnKind::AnyConnect => "name = \"\"\nprotocol = \"anyconnect\"\nhost = \"\"",
         VpnKind::WireGuard => {
             "name = \"\"\nprotocol = \"wireguard\"\nendpoint = \"\"\npublic_key = \"\"\naddresses = []\nallowed_ips = []"
         }
@@ -878,6 +902,9 @@ impl From<&Profile> for ProfileForm {
             saml_port: 8020,
             trusted_certificates: Vec::new(),
             has_client_certificate: false,
+            user_group: None,
+            gateway_domains: false,
+            group: None,
             ike_version: defaults.ike_version,
             aggressive_mode: false,
             xauth: false,
@@ -1061,6 +1088,18 @@ impl From<&Profile> for ProfileForm {
                 form.has_client_certificate = client_cert.is_some() || client_cert_pem.is_some();
                 form.client_certificate = client_certificate.clone();
             }
+            ProtocolConfig::AnyConnect(p) => {
+                form.kind = VpnKind::AnyConnect;
+                form.host = p.host.clone();
+                form.port = p.port;
+                form.username = p.username.clone();
+                form.user_group = p.user_group.clone();
+                form.gateway_domains = p.gateway_domains;
+                form.group = p.group.clone();
+                form.trusted_certificates = p.trusted_cert.clone();
+                form.has_client_certificate = p.client_cert.is_some() || p.client_cert_pem.is_some();
+                form.client_certificate = p.client_certificate.clone();
+            }
             ProtocolConfig::Ipsec(p) => {
                 form.kind = VpnKind::Ipsec;
                 form.host = p.gateway.clone();
@@ -1101,6 +1140,32 @@ pub struct ReceivedProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_anyconnect_form_round_trips() {
+        let mut form = ProfileForm::new(VpnKind::AnyConnect);
+        assert_eq!((form.port, form.kind), (443, VpnKind::AnyConnect));
+        form.name = "office".into();
+        form.host = " vpn.example.com ".into();
+        form.username = Some("alice".into());
+        form.user_group = Some("/staff/".into());
+        form.gateway_domains = true;
+        form.group = Some("Staff members".into());
+        form.trusted_certificates = vec!["AB".repeat(32)];
+        let mut saved = form.to_profile(None).unwrap();
+        saved.validate().unwrap();
+        let ProtocolConfig::AnyConnect(p) = &mut saved.protocol else { panic!() };
+        assert_eq!((p.host.as_str(), p.user_group.as_deref()), ("vpn.example.com", Some("staff")));
+        assert!(p.gateway_domains);
+        // Not in the editor: kept.
+        p.user_agent = Some("AnyConnect".into());
+        let mut form = ProfileForm::from(&saved);
+        assert_eq!(form.group.as_deref(), Some("Staff members"));
+        form.group = Some(" ".into());
+        let again = form.to_profile(Some(&saved)).unwrap();
+        let ProtocolConfig::AnyConnect(p) = &again.protocol else { panic!() };
+        assert_eq!((p.group.as_deref(), p.user_agent.as_deref()), (None, Some("AnyConnect")));
+    }
 
     #[test]
     fn a_form_round_trips_and_keeps_hidden_fields() {

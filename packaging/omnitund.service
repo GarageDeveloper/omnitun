@@ -1,5 +1,5 @@
 [Unit]
-Description=Omnitun VPN daemon (Fortinet SSL VPN, IPsec, OpenVPN, L2TP, WireGuard)
+Description=Omnitun VPN daemon (Fortinet SSL VPN, IPsec, OpenVPN, L2TP, WireGuard, AnyConnect)
 After=network-online.target systemd-resolved.service
 Wants=network-online.target
 

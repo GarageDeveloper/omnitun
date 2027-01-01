@@ -2018,6 +2018,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "vpn-anyconnect",
  "vpn-core",
  "vpn-dnsproxy",
  "vpn-fortissl",
@@ -3656,6 +3657,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "vpn-anyconnect"
+version = "0.5.2"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
+ "hex",
+ "ipnet",
+ "quick-xml",
+ "rand 0.9.5",
+ "rcgen",
+ "ring",
+ "rustls",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "vpn-core",
+ "vpn-tls",
+ "zeroize",
+]
+
+[[package]]
 name = "vpn-client"
 version = "0.5.2"
 dependencies = [
@@ -3668,6 +3695,7 @@ dependencies = [
  "keyring",
  "libc",
  "plist",
+ "quick-xml",
  "rand_core 0.6.4",
  "rcgen",
  "ring",
@@ -3768,7 +3796,6 @@ dependencies = [
  "tracing",
  "vpn-core",
  "vpn-tls",
- "webpki-roots",
  "zeroize",
 ]
 
@@ -3893,7 +3920,10 @@ dependencies = [
  "rustls",
  "rustls-webpki",
  "tokio",
+ "tokio-rustls",
+ "tracing",
  "vpn-core",
+ "webpki-roots",
  "x509-parser",
  "zeroize",
 ]

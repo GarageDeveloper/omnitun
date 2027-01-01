@@ -60,7 +60,7 @@ PackageName: Omnitun
 PackageUrl: https://github.com/$REPO
 License: MIT OR Apache-2.0
 LicenseUrl: https://github.com/$REPO#license
-ShortDescription: VPN client for FortiGate SSL VPN, IPsec IKEv2, L2TP/IPsec, OpenVPN and WireGuard, side by side.
+ShortDescription: VPN client for FortiGate SSL VPN, IPsec IKEv2, L2TP/IPsec, OpenVPN, WireGuard and AnyConnect, side by side.
 Moniker: omnitun
 Tags:
   - vpn

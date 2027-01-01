@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 pub const FLOOR: Duration = Duration::from_secs(600);
 /// And at most without being resolved again.
 pub const CEILING: Duration = Duration::from_secs(86_400);
+/// The same outside a full tunnel: whoever answers on the local network
+/// chooses these addresses.
+pub const UPLINK_CEILING: Duration = Duration::from_secs(3600);
 pub const MAX_PER_SESSION: usize = 1024;
 
 /// Where a session's routes by domain go.

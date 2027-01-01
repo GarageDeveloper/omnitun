@@ -235,6 +235,11 @@ const FR = {
   "A split tunnel at every connection: the list below, the rest of the traffic outside.":
     "Split tunnel à chaque connexion : la liste ci-dessous, le reste du trafic en dehors.",
   "Announced by the gateway": "Annoncé par la passerelle",
+  "Follow the gateway's rules by domain": "Suivre les règles par domaine de la passerelle",
+  "Some gateways name domains to keep outside the VPN, or to send through it. Off, they are only listed in “Announced by the gateway”.":
+    "Certaines passerelles désignent des domaines à garder en dehors du VPN, ou à y envoyer. Si l’option est désactivée, ils sont seulement affichés dans « Annoncé par la passerelle ».",
+  "domain outside the VPN": "domaine en dehors du VPN",
+  "domain through the VPN": "domaine par le VPN",
   "Last connection, %@": "Dernière connexion, %@",
   "All traffic": "Tout le trafic",
   "default route": "route par défaut",
@@ -342,8 +347,8 @@ function tr(text, ...args) {
   return s;
 }
 
-const KIND_NAMES = { "forti-ssl": "SSL VPN", ipsec: "IPsec", openvpn: "OpenVPN", l2tp: "L2TP", wireguard: "WireGuard" };
-const KIND_OF_FORM = { FortiSsl: "forti-ssl", Ipsec: "ipsec", OpenVpn: "openvpn", L2tp: "l2tp", WireGuard: "wireguard" };
+const KIND_NAMES = { "forti-ssl": "SSL VPN", ipsec: "IPsec", openvpn: "OpenVPN", l2tp: "L2TP", wireguard: "WireGuard", anyconnect: "AnyConnect" };
+const KIND_OF_FORM = { FortiSsl: "forti-ssl", Ipsec: "ipsec", OpenVpn: "openvpn", L2tp: "l2tp", WireGuard: "wireguard", AnyConnect: "anyconnect" };
 const kindName = (protocol) => tr(KIND_NAMES[protocol] ?? protocol);
 const SECRET_KEYS = ["password", "psk", "private_key"];
 
@@ -1344,7 +1349,9 @@ function generalTab() {
         ...folders.map((path) => ({ label: path, action: () => { f.folder = path; editedDeep(); } })),
       ]),
     }, "📁") : null]),
-    f.kind !== "OpenVpn" ? field(f.kind === "Ipsec" ? tr("Remote Gateway") : tr("Server"), input(f, "host", "host", { placeholder: "vpn.example.com" })) : null)];
+    f.kind !== "OpenVpn" ? field(f.kind === "Ipsec" ? tr("Remote Gateway") : tr("Server"), input(f, "host", "host", { placeholder: "vpn.example.com" })) : null,
+    f.kind === "AnyConnect" ? field(tr("Port"), input(f, "port", "port", { as: "port", placeholder: "443", cls: "narrow" }),
+      caption(tr("Experimental: tested with Meraki MX and ocserv gateways, not with others yet."))) : null)];
 
   switch (f.kind) {
     case "FortiSsl":
@@ -1413,6 +1420,23 @@ function generalTab() {
       break;
     case "WireGuard":
       parts.push(...wireGuardSections());
+      break;
+    case "AnyConnect":
+      parts.push(section(null,
+        field(tr("User Name"), input(f, "username", "username", { as: "opt" })),
+        field("", toggle(tr("Save the password in the Credential Manager"), f, "save_password")),
+        f.save_password ? secretField("password", tr("Password")) : null,
+        caption(tr("The server chooses how you log in. If it uses a web page (SAML), these fields are not used.")),
+        field(tr("Group"), input(f, "group", "group", {
+          as: "opt", placeholder: tr("Asked at connection"), title: tr("The group to choose when the gateway offers several."),
+        }))));
+      parts.push(section(null, ...disclosure(
+        field(tr("Group in the Address"), input(f, "user_group", "user_group", {
+          as: "opt", placeholder: tr("Optional"),
+          title: tr("What follows the server's name in the address given by your IT department: “staff” in vpn.example.com/staff."),
+        })),
+        fingerprints())));
+      parts.push(clientCertificateSection(f.has_client_certificate));
       break;
   }
   return parts;
@@ -1627,12 +1651,20 @@ function networkTab() {
       for (const r of a.routes.slice(0, 50)) rows.push([r, tr("network")]);
       if (a.routes.length > 50) rows.push([tr("and %lld more", a.routes.length - 50), ""]);
       for (const d of a.dns_domains) rows.push([d, tr("DNS domain")]);
+      for (const d of a.excluded_domains ?? []) rows.push([d, tr("domain outside the VPN")]);
+      for (const d of a.included_domains ?? []) rows.push([d, tr("domain through the VPN")]);
     }
     parts.push(section(tr("Announced by the gateway"),
       a ? caption(tr("Last connection, %@", new Date(a.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))) : null,
       a ? (rows.length ? el("div", { class: "readonly-list" }, rows.map(([v, k]) => [el("span", { class: "mono" }, v), el("span", { class: "muted" }, k)]).flat())
         : el("span", { class: "muted" }, tr("Nothing"))) : el("span", { class: "muted" }, tr("Shown after a first connection.")),
       caption(tr("Read only: the gateway decides, at every connection. To set your own networks, choose “Only these networks”; to send everything whatever it says, “Everything through the VPN”."))));
+  }
+
+  // The profile's own networks replace the gateway's rules.
+  if (f.kind === "AnyConnect" && (mode !== "Split" || f.routes === null)) {
+    parts.push(section(null, field("", toggle(tr("Follow the gateway's rules by domain"), f, "gateway_domains"),
+      caption(tr("Some gateways name domains to keep outside the VPN, or to send through it. Off, they are only listed in “Announced by the gateway”.")))));
   }
 
   if (mode === "Split") {
@@ -1892,7 +1924,7 @@ async function importProfileFile() {
   const error = el("p", { class: "error-text", hidden: true });
   const nameInput = el("input", { type: "text", value: form.name });
   const userInput = el("input", { type: "text", value: form.username ?? "" });
-  const askUser = ["Ipsec", "L2tp"].includes(form.kind) || (form.kind === "FortiSsl" && !form.saml) || (form.kind === "OpenVpn" && form.password_auth);
+  const askUser = ["Ipsec", "L2tp", "AnyConnect"].includes(form.kind) || (form.kind === "FortiSsl" && !form.saml) || (form.kind === "OpenVpn" && form.password_auth);
   const isTaken = () => profiles.some((p) => p.name === nameInput.value.trim() && !p.folder);
   const body = el("div", {}, grid, caption(tr("Check the server and the fingerprint with whoever sent you this file before adding it.")),
     field(tr("Name"), nameInput), taken, askUser ? field(tr("User Name"), userInput) : null, error);
@@ -1978,6 +2010,10 @@ const SOURCES = {
     title: "OpenVPN Connect Profiles Found", empty: "No OpenVPN Connect profile on this computer.",
     secrets: "OpenVPN Connect's passwords stay with it. A password typed here is saved in the Credential Manager; otherwise it is asked at the first connection.",
   },
+  anyconnect: {
+    title: "AnyConnect Servers Found", empty: "No AnyConnect profile on this computer.",
+    secrets: "AnyConnect profiles hold no password: it is asked at the first connection.",
+  },
 };
 FR["FortiClient Profiles Found"] = "Profils FortiClient trouvés";
 FR["Viscosity Connections Found"] = "Connexions Viscosity trouvées";
@@ -1999,16 +2035,37 @@ FR["Add %lld Profile(s)"] = "Ajouter %lld profil(s)";
 FR["From FortiClient…"] = "Depuis FortiClient…";
 FR["From Viscosity…"] = "Depuis Viscosity…";
 FR["From OpenVPN Connect…"] = "Depuis OpenVPN Connect…";
+FR["AnyConnect (Cisco, ocserv), experimental"] = "AnyConnect (Cisco, ocserv), expérimental";
+FR["AnyConnect Profile (.xml)…"] = "Profil AnyConnect (.xml)…";
+FR["From AnyConnect…"] = "Depuis AnyConnect…";
+FR["Import from AnyConnect"] = "Importer depuis AnyConnect";
+FR["AnyConnect Servers Found"] = "Serveurs AnyConnect trouvés";
+FR["AnyConnect profiles hold no password: it is asked at the first connection."] = "Les profils AnyConnect ne contiennent pas de mot de passe : il est demandé à la première connexion.";
+FR["Group"] = "Groupe";
+FR["The server chooses how you log in. If it uses a web page (SAML), these fields are not used."] = "Le serveur choisit la méthode de connexion. S’il utilise une page web (SAML), ces champs ne servent pas.";
+FR["Experimental: tested with Meraki MX and ocserv gateways, not with others yet."] = "Expérimental : testé avec des passerelles Meraki MX et ocserv, pas encore avec d’autres.";
+FR["The group to choose when the gateway offers several."] = "Le groupe à choisir quand la passerelle en propose plusieurs.";
+FR["Group in the Address"] = "Groupe dans l'adresse";
+FR["What follows the server's name in the address given by your IT department: “staff” in vpn.example.com/staff."] = "Ce qui suit le nom du serveur dans l'adresse donnée par votre service informatique : « staff » dans vpn.example.com/staff.";
+FR["No AnyConnect profile on this computer."] = "Aucun profil AnyConnect sur cet ordinateur.";
+FR["AnyConnect profile"] = "Profil AnyConnect";
 
-/** The VPNs another client has: which to add, with the secrets it keeps. */
-async function importFrom(source) {
+/** An AnyConnect profile received from an IT department. */
+async function importAnyConnectFile() {
+  const path = await files.open({ multiple: false, filters: [{ name: tr("AnyConnect profile"), extensions: ["xml"] }] });
+  if (path) await importFrom("anyconnect", path);
+}
+
+/** The VPNs another client has (or its file at `path`): which to add, with
+ * the secrets it keeps. */
+async function importFrom(source, path = null) {
   const info = SOURCES[source];
   await loadProfiles();
   const known = new Set(profiles.filter((p) => !p.folder).map((p) => p.name));
   let found = [];
   let failure = null;
   try {
-    found = await call("import_preview", { source, path: null });
+    found = await call("import_preview", { source, path });
   } catch (e) {
     failure = e.message;
   }
@@ -2100,6 +2157,7 @@ async function main() {
     { label: "OpenVPN", action: () => startNew("OpenVpn") },
     { label: tr("L2TP over IPsec"), action: () => startNew("L2tp") },
     { label: "WireGuard", action: () => startNew("WireGuard") },
+    { label: tr("AnyConnect (Cisco, ocserv), experimental"), action: () => startNew("AnyConnect") },
     "-",
     { label: tr("New Folder…"), action: () => newFolder(ui.selection?.folder ?? null) },
   ]);
@@ -2111,10 +2169,12 @@ async function main() {
   importButton.onclick = () => popupBelow(importButton, [
     { label: tr("Profile File (.vpnprofile)…"), action: importProfileFile },
     { label: tr("OpenVPN or WireGuard File (.ovpn, .conf)…"), action: importConfigFile },
+    { label: tr("AnyConnect Profile (.xml)…"), action: importAnyConnectFile },
     "-",
     { label: tr("From FortiClient…"), action: () => importFrom("forticlient") },
     { label: tr("From Viscosity…"), action: () => importFrom("viscosity") },
     { label: tr("From OpenVPN Connect…"), action: () => importFrom("openvpn-connect") },
+    { label: tr("From AnyConnect…"), action: () => importFrom("anyconnect") },
   ]);
   dropTarget(document.getElementById("tree"), (id) => moveTo(id, null, null));
 

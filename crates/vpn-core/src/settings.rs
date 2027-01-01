@@ -3,6 +3,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use ipnet::Ipv4Net;
 use serde::{Deserialize, Serialize};
 
+use crate::DomainPattern;
+
 /// Network configuration negotiated with the gateway, applied by the
 /// platform layer to a dedicated tun interface.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,9 +19,31 @@ pub struct TunnelSettings {
     /// Route everything through the tunnel.
     pub full_tunnel: bool,
     pub dns: DnsSettings,
+    #[serde(default)]
+    pub domain_rules: DomainRules,
     /// Outer address of the gateway; gets a host route via the physical
     /// interface so the tunnel never routes its own transport.
     pub gateway: IpAddr,
+}
+
+/// Domains the gateway wants routed as they resolve, apart from the rest
+/// (Cisco's dynamic split tunneling): followed only if the profile says so.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomainRules {
+    /// Through a split tunnel.
+    pub included: Vec<DomainPattern>,
+    /// Outside a full tunnel.
+    pub excluded: Vec<DomainPattern>,
+}
+
+impl DomainRules {
+    pub fn len(&self) -> usize {
+        self.included.len() + self.excluded.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -29,6 +53,10 @@ pub struct DnsSettings {
     /// Domains resolved through this tunnel's servers (split DNS).
     /// Empty with `full_tunnel` means "all queries".
     pub match_domains: Vec<String>,
+    /// The gateway wants every name resolved through a split tunnel, which
+    /// is not done: the user is told.
+    #[serde(default)]
+    pub all_names: bool,
 }
 
 impl DnsSettings {

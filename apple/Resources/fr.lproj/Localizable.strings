@@ -23,6 +23,7 @@
 "Waiting for your input" = "En attente de votre saisie";
 "Connecting… finish in your browser" = "Connexion… terminez dans le navigateur";
 "Approve on your phone" = "Approuvez sur votre téléphone";
+"%@: the login did not succeed" = "%@ : la connexion n'a pas abouti";
 "%@: login page refused" = "%@ : page de connexion refusée";
 "The gateway asks to open %@, which is not on the profile's server." = "La passerelle demande d'ouvrir %@, qui n'est pas sur le serveur du profil.";
 "Cannot save to the Keychain" = "Impossible d'enregistrer dans le Trousseau";
@@ -77,6 +78,16 @@
 "The code is never saved." = "Le code n'est jamais enregistré.";
 "Approve on my phone" = "Approuver sur mon téléphone";
 "Submit" = "Valider";
+"Passkeys do not work in this window: they take Google Chrome or Microsoft Edge." = "Les clés d’identification ne fonctionnent pas dans cette fenêtre : il faut Google Chrome ou Microsoft Edge.";
+"Passkeys do not work in this window." = "Les clés d’identification ne fonctionnent pas dans cette fenêtre.";
+"Open in %@" = "Ouvrir dans %@";
+"Sign in with %@" = "Connexion avec %@";
+"%@ · finish signing in in the window that just opened. %@ keeps this session apart from your own, for the next time." = "%1$@ · terminez la connexion dans la fenêtre qui vient de s’ouvrir. %2$@ garde cette session à part des vôtres, pour la prochaine fois.";
+"Use %@’s Window" = "Utiliser la fenêtre d’%@";
+"Browser Logins" = "Connexions par navigateur";
+"Forget the Sessions" = "Oublier les sessions";
+"Cannot forget the sessions" = "Impossible d’oublier les sessions";
+"Chrome or Edge keeps the session of a VPN’s web login, apart from your own, so that the next login is shorter. Forgotten, it starts again from nothing." = "Chrome ou Edge garde la session de connexion web d’un VPN, à part des vôtres, pour que la prochaine connexion soit plus courte. Une fois oubliée, tout est à refaire.";
 "Sign in with your browser" = "Connexion via votre navigateur";
 "%@ · finish signing in on the page that just opened. This window closes by itself." = "%@ · terminez la connexion dans la page qui vient de s'ouvrir. Cette fenêtre se fermera toute seule.";
 "Reopen the Page" = "Rouvrir la page";
@@ -380,7 +391,7 @@
 "Drag VPNs here from the list to file them in this folder." = "Faites glisser des VPN depuis la liste pour les ranger dans ce dossier.";
 "About" = "À propos";
 "Version %@" = "Version %@";
-"A VPN client for FortiGate SSL VPN, IPsec, OpenVPN, L2TP and WireGuard, several at a time." = "Un client VPN pour le VPN SSL FortiGate, IPsec, OpenVPN, L2TP et WireGuard, plusieurs à la fois.";
+"A VPN client for FortiGate SSL VPN, IPsec, OpenVPN, L2TP, WireGuard and AnyConnect, several at a time." = "Un client VPN pour le VPN SSL FortiGate, IPsec, OpenVPN, L2TP, WireGuard et AnyConnect, plusieurs à la fois.";
 "Free software: use, change and share it under the MIT license or the Apache License 2.0, as you prefer." = "Logiciel libre : utilisez-le, modifiez-le et partagez-le selon la licence MIT ou la licence Apache 2.0, au choix.";
 "Source Code on GitHub" = "Code source sur GitHub";
 "MIT License" = "Licence MIT";
@@ -462,6 +473,10 @@
 "Used only when the gateway asks for all traffic; otherwise they are outside already. Resolved by the DNS in place before the VPN, and reached directly (video calls, say). Public addresses only." = "Utilisés seulement quand la passerelle demande tout le trafic ; sinon ils passent déjà en dehors. Résolus par le DNS en place avant le VPN, et joints directement (visioconférence, par exemple). Adresses publiques uniquement.";
 "Resolved by the DNS in place before the VPN, and reached directly (video calls, say). Public addresses only." = "Résolus par le DNS en place avant le VPN, et joints directement (visioconférence, par exemple). Adresses publiques uniquement.";
 "A network (10.1.0.0/16), a single address, or a domain: *.corp.example for every name under it, routed as they are resolved." = "Un réseau (10.1.0.0/16), une adresse seule, ou un domaine : *.corp.example pour tous les noms en dessous, routés dès qu'ils sont résolus.";
+"Follow the gateway's rules by domain" = "Suivre les règles par domaine de la passerelle";
+"Some gateways name domains to keep outside the VPN, or to send through it. Off, they are only listed in “Announced by the gateway”." = "Certaines passerelles désignent des domaines à garder en dehors du VPN, ou à y envoyer. Si l’option est désactivée, ils sont seulement affichés dans « Annoncé par la passerelle ».";
+"domain outside the VPN" = "domaine en dehors du VPN";
+"domain through the VPN" = "domaine par le VPN";
 "Announced by the gateway" = "Annoncé par la passerelle";
 "Last connection, %@" = "Dernière connexion, %@";
 "All traffic" = "Tout le trafic";
@@ -509,3 +524,17 @@
 "No activity for %@, as its settings say." = "Aucune activité depuis %@, comme le prévoient ses réglages.";
 "It is %@, as its settings say." = "Il est %@, comme le prévoient ses réglages.";
 "%@ disconnects as planned" = "%@ se déconnectera comme prévu";
+
+"AnyConnect (Cisco, ocserv), experimental" = "AnyConnect (Cisco, ocserv), expérimental";
+"Experimental: tested with Meraki MX and ocserv gateways, not with others yet." = "Expérimental : testé avec des passerelles Meraki MX et ocserv, pas encore avec d’autres.";
+"AnyConnect Profile (.xml)…" = "Profil AnyConnect (.xml)…";
+"From AnyConnect…" = "Depuis AnyConnect…";
+"Import from AnyConnect" = "Importer depuis AnyConnect";
+"AnyConnect Servers Found" = "Serveurs AnyConnect trouvés";
+"AnyConnect profiles hold no password: it is asked at the first connection." = "Les profils AnyConnect ne contiennent pas de mot de passe : il est demandé à la première connexion.";
+"Group" = "Groupe";
+"The server chooses how you log in. If it uses a web page (SAML), these fields are not used." = "Le serveur choisit la méthode de connexion. S’il utilise une page web (SAML), ces champs ne servent pas.";
+"The group to choose when the gateway offers several." = "Le groupe à choisir quand la passerelle en propose plusieurs.";
+"Group in the Address" = "Groupe dans l'adresse";
+"What follows the server's name in the address given by your IT department: “staff” in vpn.example.com/staff." = "Ce qui suit le nom du serveur dans l'adresse donnée par votre service informatique : « staff » dans vpn.example.com/staff.";
+"No AnyConnect profile on this Mac." = "Aucun profil AnyConnect sur ce Mac.";

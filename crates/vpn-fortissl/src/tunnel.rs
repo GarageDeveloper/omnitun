@@ -11,10 +11,11 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use vpn_core::{PacketIo, SessionContext};
+use vpn_tls::Stream;
+use vpn_tls::http::joined;
 
-use crate::http::{Client, USER_AGENT};
+use crate::http::{Client, USER_AGENT, session_cookie};
 use crate::ppp::Ppp;
-use crate::tls::Stream;
 
 const MAGIC: [u8; 2] = [0x50, 0x50];
 const HEADER_LEN: usize = 6;
@@ -37,13 +38,16 @@ impl Drop for Tunnel {
 
 impl Tunnel {
     pub async fn open(client: &Client, mru: u16) -> anyhow::Result<Self> {
-        let cookie = client.session_cookie().context("no SSL VPN session cookie")?;
+        let cookie = session_cookie(client).context("no SSL VPN session cookie")?;
         let mut stream = client.endpoint().connect().await?;
         // The gateway answers with PPP frames directly, no HTTP response.
-        let request = format!(
-            "GET /remote/sslvpn-tunnel HTTP/1.1\r\nHost: sslvpn\r\nUser-Agent: {USER_AGENT}\r\n\
-             Cookie: SVPNCOOKIE={cookie}\r\n\r\n"
-        );
+        let request = joined(&[
+            "GET /remote/sslvpn-tunnel HTTP/1.1\r\nHost: sslvpn\r\nUser-Agent: ",
+            USER_AGENT,
+            "\r\nCookie: SVPNCOOKIE=",
+            cookie,
+            "\r\n\r\n",
+        ]);
         stream.write_all(request.as_bytes()).await?;
         stream.flush().await?;
 

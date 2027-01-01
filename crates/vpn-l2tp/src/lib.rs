@@ -304,12 +304,13 @@ impl Engine for L2tpEngine {
         }
         self.session = Some(session);
         Ok(TunnelSettings {
+            domain_rules: Default::default(),
             address: assigned.address,
             mtu: TUNNEL_MTU,
             routes: vec![classful(assigned.address)],
             excluded_routes: Vec::new(),
             full_tunnel: false,
-            dns: DnsSettings { servers, search_domains: Vec::new(), match_domains: Vec::new() },
+            dns: DnsSettings { servers, search_domains: Vec::new(), match_domains: Vec::new(), all_names: false },
             gateway: IpAddr::V4(gateway),
         })
     }

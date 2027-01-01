@@ -89,6 +89,9 @@ fn builder(settings: &TunnelSettings) -> anyhow::Result<DeviceBuilder> {
     #[cfg(windows)]
     let builder = {
         let dll = std::env::current_exe()?.with_file_name("wintun.dll");
+        // `mtu` sets that of IPv6 too, which Windows wants to be 1280 at
+        // least, though the tunnel carries none.
+        let builder = builder.mtu_v6(settings.mtu.max(1280));
         builder.wintun_file(dll.display().to_string()).description(vpn_core::brand::PRODUCT)
     };
     Ok(builder)

@@ -159,11 +159,82 @@ pub struct Prompt {
     /// What to sign (key `sign`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign: Option<SignRequest>,
+    /// The answers to choose from (a group of an AnyConnect gateway); any
+    /// text when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    /// The page to log in on (key `sso_token`): the answer is a cookie it
+    /// sets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<LoginPage>,
+}
+
+/// A login in a web page (SAML) shown by the client itself: the gateway
+/// hands the result over in a cookie, which the user's own browser would not
+/// give us.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginPage {
+    /// Where the login starts, on the gateway; it goes on at the
+    /// organisation's identity provider.
+    pub url: String,
+    /// Where it ends, on the gateway: the cookie is there then.
+    pub end_url: String,
+    pub cookie: String,
+    /// A cookie that says why the login failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_cookie: Option<String>,
+}
+
+impl LoginPage {
+    /// Whether `url` is the page the login ends on, whatever its query.
+    pub fn is_end(&self, url: &str) -> bool {
+        fn split(url: &str) -> Option<(String, &str)> {
+            let url = url.split(['?', '#']).next()?;
+            let (scheme, rest) = url.split_once("://")?;
+            let (server, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            let origin = format!("{scheme}://{server}").to_ascii_lowercase();
+            let origin = match origin.strip_suffix(":443") {
+                Some(short) if origin.starts_with("https:") => short.to_owned(),
+                _ => origin,
+            };
+            Some((origin, if path.is_empty() { "/" } else { path }))
+        }
+        split(url).is_some_and(|page| Some(page) == split(&self.end_url))
+    }
+
+    /// Whether it starts and ends on `host`, in HTTPS.
+    pub fn is_on(&self, host: &str, port: u16) -> bool {
+        let cookies = [Some(&self.cookie), self.error_cookie.as_ref()];
+        on_server(&self.url, host, port)
+            && on_server(&self.end_url, host, port)
+            && cookies.into_iter().flatten().all(|c| {
+                (1..=64).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+            })
+    }
+}
+
+/// Whether `url` is an HTTPS page of this server.
+pub fn on_server(url: &str, host: &str, port: u16) -> bool {
+    let rest = url.strip_prefix("https://").and_then(|r| r.split_once('/')).map(|(server, _)| server);
+    let same = rest.is_some_and(|server| {
+        server.eq_ignore_ascii_case(&format!("{host}:{port}")) || (port == 443 && server.eq_ignore_ascii_case(host))
+    });
+    same && url.len() <= 8192 && url.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
 }
 
 impl Prompt {
     pub fn new(key: impl Into<String>, kind: PromptKind, message: impl Into<String>) -> Self {
-        Self { key: key.into(), kind, message: message.into(), certificate: None, push: false, digits: 0, sign: None }
+        Self {
+            key: key.into(),
+            kind,
+            message: message.into(),
+            certificate: None,
+            push: false,
+            digits: 0,
+            sign: None,
+            choices: Vec::new(),
+            login: None,
+        }
     }
 
     /// Asks the client to sign with the key of its certificate.
@@ -194,6 +265,9 @@ pub const TRUST_CERTIFICATE: &str = "trust_certificate";
 /// which would let anyone with the pre-shared key pose as it.
 pub const L2TP_SERVER_PROVED: &str = "l2tp_server_proved";
 
+/// Prompt key for a login in a web page: the answer is its cookie.
+pub const SSO_TOKEN: &str = "sso_token";
+
 /// Prompt key for a signature with the client certificate's key.
 pub const SIGN: &str = "sign";
 
@@ -209,6 +283,53 @@ pub trait Prompter: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_pages_stay_on_the_gateway() {
+        let page = |url: &str, end: &str, cookie: &str| LoginPage {
+            url: url.into(),
+            end_url: end.into(),
+            cookie: cookie.into(),
+            error_cookie: None,
+        };
+        let good = "https://vpn.example.com:4443/saml/sp/login";
+        assert!(page(good, good, "acSamlv2Token").is_on("vpn.example.com", 4443));
+        assert!(
+            page("https://VPN.example.com/a?b=c", "https://vpn.example.com:443/", "t").is_on("vpn.example.com", 443)
+        );
+        for bad in [
+            "http://vpn.example.com:4443/x",
+            "https://vpn.example.com/x",
+            "https://vpn.example.com:4443.evil.net/x",
+            "https://vpn.example.com:4443@evil.net/x",
+            "https://evil.net\\@vpn.example.com:4443/x",
+            "https://vpn.example.com:4443",
+            "https://vpn.example.com:4443/a b",
+            "https://vpn.example.com:4443/\r\n",
+            "file:///etc/passwd",
+        ] {
+            assert!(!page(bad, good, "t").is_on("vpn.example.com", 4443), "{bad:?}");
+            assert!(!page(good, bad, "t").is_on("vpn.example.com", 4443), "{bad:?}");
+        }
+        for cookie in ["", "a b", "a=b", "a;b"] {
+            assert!(!page(good, good, cookie).is_on("vpn.example.com", 4443), "{cookie:?}");
+        }
+        let end = |end: &str, url: &str| page(good, end, "t").is_end(url);
+        let last = "https://vpn.example.com:4443/final";
+        assert!(end(last, "https://VPN.example.com:4443/final?x=1#y"));
+        assert!(end("https://vpn.example.com:443/", "https://vpn.example.com"));
+        for other in [
+            "https://vpn.example.com/final",
+            "https://vpn.example.com:4443/final/2",
+            "http://vpn.example.com:4443/final",
+            "https://idp.example/?https://vpn.example.com:4443/final",
+            "https://a@vpn.example.com:4443/final",
+            "about:blank",
+            "",
+        ] {
+            assert!(!end(last, other), "{other:?}");
+        }
+    }
 
     #[test]
     fn tls_signed_octets() {

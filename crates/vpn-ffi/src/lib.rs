@@ -52,6 +52,12 @@ pub fn brand() -> Brand {
     }
 }
 
+/// `text` without what does not show or could mislead.
+#[uniffi::export]
+pub fn printable(text: String) -> String {
+    vpn_client::printable(&text)
+}
+
 /// Certificates from a file the user chose (PEM, or one DER certificate),
 /// as PEM; fails when there is none.
 #[uniffi::export]
@@ -130,6 +136,64 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
+/// The installed browsers a web login can take place in, by name.
+#[uniffi::export]
+pub fn login_browsers() -> Vec<String> {
+    vpn_client::web_login::browsers().into_iter().map(|b| b.name.into()).collect()
+}
+
+/// Whether web logins left sessions in the login browsers' own profiles.
+#[uniffi::export]
+pub fn has_login_sessions() -> bool {
+    vpn_client::web_login::has_sessions()
+}
+
+#[uniffi::export]
+pub fn forget_login_sessions() -> Result<(), ClientError> {
+    Ok(vpn_client::web_login::forget_sessions().map_err(anyhow::Error::from)?)
+}
+
+/// A web login in one of `login_browsers`.
+#[derive(uniffi::Object)]
+pub struct BrowserLogin {
+    browser: String,
+    id: String,
+    name: String,
+    page: LoginPage,
+    cancelled: tokio::sync::Notify,
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl BrowserLogin {
+    /// For the VPN `id`, called `name`; `page`: as received in a prompt.
+    #[uniffi::constructor]
+    pub fn new(browser: String, id: String, name: String, page: LoginPage) -> Arc<Self> {
+        Arc::new(Self { browser, id, name, page, cancelled: tokio::sync::Notify::new() })
+    }
+
+    /// The answer to the prompt; `None` when the user closed the browser's
+    /// window, or once cancelled.
+    pub async fn run(&self) -> Result<Option<String>, ClientError> {
+        let browsers = vpn_client::web_login::browsers();
+        let browser = browsers.iter().find(|b| b.name == self.browser).context("the browser is not installed")?;
+        let page = vpn_core::prompt::LoginPage {
+            url: self.page.url.clone(),
+            end_url: self.page.end_url.clone(),
+            cookie: self.page.cookie.clone(),
+            error_cookie: self.page.error_cookie.clone(),
+        };
+        tokio::select! {
+            token = vpn_client::web_login::login(browser, &self.id, &self.name, &page) => Ok(token?.map(|t| t.to_string())),
+            _ = self.cancelled.notified() => Ok(None),
+        }
+    }
+
+    /// Closes the window.
+    pub fn cancel(&self) {
+        self.cancelled.notify_one();
+    }
+}
+
 /// `imported` with the profile each one stands for already, if any.
 fn marked(imported: Vec<ImportedProfile>, existing: &[vpn_core::Profile]) -> Vec<ImportedProfile> {
     imported
@@ -164,7 +228,10 @@ impl Client {
     }
 
     pub fn remove_profile(&self, id: String) -> Result<(), ClientError> {
-        Ok(self.store.remove(&id)?)
+        self.store.remove(&id)?;
+        // The session of its web login, if any, serves no one now.
+        vpn_client::web_login::forget_deleted(id);
+        Ok(())
     }
 
     /// The profile `id`, for the editor.
@@ -304,6 +371,16 @@ impl Client {
         let existing = self.store.load()?;
         let names: Vec<String> = existing.iter().map(|p| p.name.clone()).collect();
         let found = vpn_client::import::openvpn_connect(path.as_deref().map(std::path::Path::new), &names)?;
+        Ok(marked(found.into_iter().map(ImportedProfile::from).collect(), &existing))
+    }
+
+    /// The servers of AnyConnect or Cisco Secure Client profiles (those
+    /// installed when `path` is None, or an XML file); those that cannot be
+    /// imported say why.
+    pub fn import_anyconnect(&self, path: Option<String>) -> Result<Vec<ImportedProfile>, ClientError> {
+        let existing = self.store.load()?;
+        let names: Vec<String> = existing.iter().map(|p| p.name.clone()).collect();
+        let found = vpn_client::import::anyconnect(path.as_deref().map(std::path::Path::new), &names)?;
         Ok(marked(found.into_iter().map(ImportedProfile::from).collect(), &existing))
     }
 
@@ -655,6 +732,12 @@ impl From<&vpn_core::Profile> for ProfileSummary {
             ProtocolConfig::Ipsec(i) => (i.username.clone(), AuthMethod::PreSharedKey),
             ProtocolConfig::L2tp(l) => (l.username.clone(), AuthMethod::PreSharedKey),
             ProtocolConfig::WireGuard(_) => (None, AuthMethod::Key),
+            // With a certificate, the gateway may ask for a password too.
+            ProtocolConfig::AnyConnect(a) => {
+                let certificate = a.client_certificate.is_some() || a.client_cert.is_some();
+                let alone = certificate && a.username.is_none();
+                (a.username.clone(), if alone { AuthMethod::Certificate } else { AuthMethod::Password })
+            }
             ProtocolConfig::OpenVpn(o) => {
                 (o.username.clone(), if o.auth_user_pass { AuthMethod::Password } else { AuthMethod::Certificate })
             }

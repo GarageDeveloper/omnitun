@@ -118,6 +118,12 @@ pub async fn apply(
         ]
         .into_iter()
         .flatten()
+        // Names kept outside are resolved by the local network's servers:
+        // their answers must not move the tunnel's own.
+        .chain(settings.dns.servers.iter().filter_map(|s| match s {
+            IpAddr::V4(server) => Some(*server),
+            IpAddr::V6(_) => None,
+        }))
         .collect(),
         settings: settings.clone(),
         proxy: None,
@@ -255,6 +261,7 @@ impl AppliedConfig {
     ) -> usize {
         let Some(via) = self.dynamic_via() else { return 0 };
         let now = std::time::Instant::now();
+        let ttl = if self.direction == Direction::Uplink { ttl.min(dynamic::UPLINK_CEILING) } else { ttl };
         let mut routed = 0;
         for &address in addresses {
             if self.dynamic.refresh(address, name, ttl, now) {
@@ -810,9 +817,9 @@ async fn set_dns_except(
     check_domains(settings)?;
     let dns = &settings.dns;
     let servers: Vec<String> = dns.servers.iter().map(|s| s.to_string()).collect();
-    let mut script = format!("d.init\nd.add ServerAddresses * {}\n", servers.join(" "));
+    let mut entry = vec![("ServerAddresses", Value::list(&servers))];
     if !dns.search_domains.is_empty() {
-        script += &format!("d.add SearchDomains * {}\n", dns.search_domains.join(" "));
+        entry.push(("SearchDomains", Value::list(&dns.search_domains)));
     }
     if !settings.full_tunnel {
         let domains = if dns.match_domains.is_empty() { &dns.search_domains } else { &dns.match_domains };
@@ -827,22 +834,79 @@ async fn set_dns_except(
             }
             return Ok(());
         }
-        script += &format!(
-            "d.add SupplementalMatchDomains * {}\n",
-            domains.iter().map(|d| d.as_str()).collect::<Vec<_>>().join(" ")
-        );
+        entry.push(("SupplementalMatchDomains", Value::list(&domains)));
     }
-    script += &format!("set {}\n", scutil_key(session, "DNS"));
+    publish(&scutil_key(session, "DNS"), &entry)?;
     if settings.full_tunnel {
-        let router = settings.address;
-        script += &format!(
-            "d.init\nd.add Addresses * {}\nd.add InterfaceName {interface}\nd.add Router {router}\n\
-             d.add OverridePrimary # 1\nset {}\n",
-            settings.address,
-            scutil_key(session, "IPv4"),
-        );
+        let address = settings.address.to_string();
+        let entry = [
+            ("Addresses", Value::list(&[&address])),
+            ("InterfaceName", Value::Text(interface.to_owned())),
+            ("Router", Value::Text(address.clone())),
+            ("OverridePrimary", Value::Number(1)),
+        ];
+        publish(&scutil_key(session, "IPv4"), &entry)?;
     }
-    cmd::run_with_stdin("/usr/sbin/scutil", &[], Some(&script)).await?;
+    Ok(())
+}
+
+/// What an entry of the dynamic store holds.
+#[cfg(target_os = "macos")]
+enum Value {
+    Text(String),
+    List(Vec<String>),
+    Number(i32),
+}
+
+#[cfg(target_os = "macos")]
+impl Value {
+    fn list<T: ToString>(items: &[T]) -> Self {
+        Self::List(items.iter().map(ToString::to_string).collect())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn dictionary(
+    entry: &[(&str, Value)],
+) -> core_foundation::dictionary::CFDictionary<core_foundation::string::CFString, core_foundation::base::CFType> {
+    use core_foundation::array::CFArray;
+    use core_foundation::base::TCFType;
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+
+    let pairs: Vec<_> = entry
+        .iter()
+        .map(|(name, value)| {
+            let value = match value {
+                Value::Text(text) => CFString::new(text).as_CFType(),
+                Value::Number(number) => CFNumber::from(*number).as_CFType(),
+                Value::List(list) => {
+                    CFArray::from_CFTypes(&list.iter().map(|i| CFString::new(i)).collect::<Vec<_>>()).as_CFType()
+                }
+            };
+            (CFString::new(name), value)
+        })
+        .collect();
+    core_foundation::dictionary::CFDictionary::from_CFType_pairs(&pairs)
+}
+
+/// Writes an entry of the dynamic store, where it stays until removed. Not
+/// with `scutil`: it drops a list of more than 99 items and cuts a command
+/// after 2047 characters, in the middle of a name, without failing.
+#[cfg(target_os = "macos")]
+fn publish(key: &str, entry: &[(&str, Value)]) -> anyhow::Result<()> {
+    use core_foundation::base::TCFType;
+    use core_foundation::propertylist::CFPropertyList;
+    use system_configuration::dynamic_store::SCDynamicStoreBuilder;
+
+    let store = SCDynamicStoreBuilder::new(vpn_core::brand::ID).build();
+    let value = dictionary(entry);
+    // SAFETY: a dictionary of strings, numbers and arrays of strings is a
+    // property list; the reference is counted once more.
+    let value = unsafe { CFPropertyList::wrap_under_get_rule(value.as_concrete_TypeRef().cast()) };
+    if !store.set_raw(key, &value) {
+        bail!("the system refused the resolver entry {key}");
+    }
     Ok(())
 }
 
@@ -890,6 +954,22 @@ async fn resolvectl(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// macOS completes short names with the domains of such an entry too. Those
+/// of a full tunnel are kept outside it: a short name (`intranet`, `wpad`)
+/// would be asked to the local network under them.
+#[cfg(target_os = "macos")]
+fn proxy_entry(full_tunnel: bool, proxy: SocketAddr, domains: &[String]) -> Vec<(&'static str, Value)> {
+    let mut entry = vec![
+        ("ServerAddresses", Value::list(&[proxy.ip()])),
+        ("ServerPort", Value::Number(proxy.port().into())),
+        ("SupplementalMatchDomains", Value::list(domains)),
+    ];
+    if full_tunnel {
+        entry.push(("SupplementalMatchDomainsNoSearch", Value::Number(1)));
+    }
+    entry
+}
+
 /// macOS: a resolver entry of its own for the proxy's domains, next to the
 /// session's; port other than 53 accepted (#37, phase 0). The session's
 /// own domains under them leave its entry: the proxy relays them to the
@@ -903,15 +983,8 @@ async fn set_proxy_dns(
     proxy: SocketAddr,
     domains: &[String],
 ) -> anyhow::Result<()> {
-    let script = format!(
-        "d.init\nd.add ServerAddresses * {}\nd.add ServerPort # {}\n\
-         d.add SupplementalMatchDomains * {}\nset {}\n",
-        proxy.ip(),
-        proxy.port(),
-        domains.join(" "),
-        scutil_key(&format!("{session}-dns-proxy"), "DNS"),
-    );
-    cmd::run_with_stdin("/usr/sbin/scutil", &[], Some(&script)).await?;
+    let entry = proxy_entry(settings.full_tunnel, proxy, domains);
+    publish(&scutil_key(&format!("{session}-dns-proxy"), "DNS"), &entry)?;
     if !settings.dns.servers.is_empty() {
         set_dns_except(session, interface, settings, domains).await?;
     }
@@ -1071,7 +1144,7 @@ fn not_taken<'a>(domains: &'a [String], taken: &[String]) -> Vec<&'a String> {
     domains.iter().filter(|d| !taken.iter().any(|t| vpn_core::destination::is_under(d, t))).collect()
 }
 
-/// DNS names come from the gateway and end up in scutil's command stream
+/// DNS names come from the gateway and end up in the system's settings
 /// or resolvectl's argv: refuse anything that is not a plain hostname.
 fn check_domains(settings: &TunnelSettings) -> anyhow::Result<()> {
     if let Some(bad) = settings.dns.domains().find(|d| !vpn_core::valid_domain(d)) {
@@ -1221,5 +1294,44 @@ mod tests {
         let tunnel = super::Published { port: None, servers: vec!["10.0.0.53".into()], ..entry };
         assert_eq!(tunnel.compare(Some((vec!["10.0.0.53".into()], Some(53)))), None, "53 is the default");
         assert!(tunnel.compare(Some((vec!["10.0.0.53".into()], Some(5353)))).is_some());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn domains_outside_a_full_tunnel_complete_no_short_name() {
+        use core_foundation::number::CFNumber;
+        use core_foundation::string::CFString;
+        let written = |full_tunnel| {
+            let entry = super::proxy_entry(full_tunnel, "127.0.0.1:5353".parse().unwrap(), &["example.com".into()]);
+            let written = super::dictionary(&entry);
+            assert!(written.contains_key(&CFString::new("SupplementalMatchDomains")));
+            written
+                .find(CFString::new("SupplementalMatchDomainsNoSearch"))
+                .map(|n| n.downcast::<CFNumber>().unwrap().to_i32().unwrap())
+        };
+        assert_eq!(written(true), Some(1));
+        assert_eq!(written(false), None, "a split tunnel's own domains still do");
+    }
+
+    /// As `scutil` shows them, which reads entries back.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn entries_hold_long_lists_whole() {
+        use core_foundation::array::CFArray;
+        use core_foundation::base::{CFType, TCFType};
+        use core_foundation::string::CFString;
+        let domains: Vec<String> = (0..256).map(|n| format!("{}{n}.example", "a".repeat(50))).collect();
+        let entry = [
+            ("ServerPort", super::Value::Number(5353)),
+            ("InterfaceName", super::Value::Text("utun9".into())),
+            ("SupplementalMatchDomains", super::Value::list(&domains)),
+        ];
+        let written = super::dictionary(&entry);
+        assert_eq!(written.len(), 3);
+        let list = written.get(CFString::new("SupplementalMatchDomains")).downcast::<CFArray>().unwrap();
+        assert_eq!(list.len(), 256);
+        // SAFETY: an item of an array of strings, counted once more.
+        let last = unsafe { CFType::wrap_under_get_rule(*list.get(255).unwrap()) };
+        assert_eq!(last.downcast::<CFString>().unwrap().to_string(), domains[255]);
     }
 }

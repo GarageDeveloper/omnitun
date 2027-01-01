@@ -1,0 +1,287 @@
+# Client side of the scenarios, run by run.sh against the server
+# container (vpn.omnitun.test): scenario N's server listens on port 4400+N
+# (see servers/) and answers ping on 10.9.N.1. User "alice", password
+# "alice-password". The interop client replaces the pki placeholders by the
+# files of make-pki.sh and signs with the client certificate's PKCS#8 key;
+# scenarios named reject-* must fail.
+
+# One question at a time: user name, password.
+[[profile]]
+name = "password"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4401
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+[[profile]]
+name = "ask-username"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4401
+ca_pem = """@pki:ca.pem@"""
+
+# Many large packets both ways at once.
+[[profile]]
+name = "flood"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4401
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+# A one-time code after the password.
+[[profile]]
+name = "otp"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4402
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+# The group of the profile, by its label; asked; by the address.
+[[profile]]
+name = "group-profile"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4403
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+group = "Administrators"
+
+[[profile]]
+name = "group-asked"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4403
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+[[profile]]
+name = "group-url"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4403
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+user_group = "admins"
+group = "admins"
+
+# A client certificate alone, RSA then ECDSA, then with a password.
+[[profile]]
+name = "certificate-rsa"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4404
+ca_pem = """@pki:ca.pem@"""
+client_certificate = "@pki:client-rsa.sha256@"
+client_chain_pem = """@pki:client-rsa.pem@"""
+
+[[profile]]
+name = "certificate-p256"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4404
+ca_pem = """@pki:ca.pem@"""
+client_certificate = "@pki:client-p256.sha256@"
+client_chain_pem = """@pki:client-p256.pem@"""
+
+[[profile]]
+name = "certificate-password"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4405
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+client_certificate = "@pki:client-rsa.sha256@"
+client_chain_pem = """@pki:client-rsa.pem@"""
+
+# Networks and DNS pushed by the server.
+[[profile]]
+name = "split"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4406
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+# New keys every 20 s: by a new connection in TLS 1.2, by a KeyUpdate in
+# TLS 1.3, by a new connection when the server says so.
+[[profile]]
+name = "rekey-tls12"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4407
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+[[profile]]
+name = "rekey-tls13"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4408
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+[[profile]]
+name = "rekey-new-tunnel"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4409
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+[[profile]]
+name = "rekey-certificate"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4413
+ca_pem = """@pki:ca.pem@"""
+client_certificate = "@pki:client-p256.sha256@"
+client_chain_pem = """@pki:client-p256.pem@"""
+
+# The connection breaks, the session stays: resumed with its cookie.
+[[profile]]
+name = "connection-lost"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4410
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+# A certificate no known authority signed: pinned, then trusted when asked.
+[[profile]]
+name = "pinned"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4411
+trusted_cert = ["@pki:server-other.sha256@"]
+username = "alice"
+
+[[profile]]
+name = "trusted"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4411
+username = "alice"
+
+[[profile]]
+name = "reject-password"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4401
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+[[profile]]
+name = "reject-otp"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4402
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+[[profile]]
+name = "reject-group"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4403
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+group = "nobody"
+
+[[profile]]
+name = "reject-no-certificate"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4404
+ca_pem = """@pki:ca.pem@"""
+
+[[profile]]
+name = "reject-rogue-certificate"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4404
+ca_pem = """@pki:ca.pem@"""
+client_certificate = "@pki:client-rogue.sha256@"
+client_chain_pem = """@pki:client-rogue.pem@"""
+
+# The user refuses the certificate; the certificate is not the pinned one.
+[[profile]]
+name = "reject-untrusted"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4411
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+[[profile]]
+name = "reject-changed"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4401
+trusted_cert = ["@pki:server-other.sha256@"]
+username = "alice"
+
+# The server restarts and forgets the session; the session times out: both
+# need another login, which the daemon does.
+[[profile]]
+name = "reject-server-restart"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4410
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+[[profile]]
+name = "reject-session-timeout"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4412
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+# A server without DTLS.
+[[profile]]
+name = "tls-only"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4414
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+# Packets over DTLS.
+[[profile]]
+name = "dtls"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4401
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+# Many large packets both ways at once, over DTLS.
+[[profile]]
+name = "dtls-flood"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4401
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+# UDP stops going through: packets go over TLS again.
+[[profile]]
+name = "dtls-lost"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4415
+ca_pem = """@pki:ca.pem@"""
+username = "alice"
+
+# New DTLS keys while the tunnel is used.
+[[profile]]
+name = "dtls-rekey"
+protocol = "anyconnect"
+host = "vpn.omnitun.test"
+port = 4416
+ca_pem = """@pki:ca.pem@"""
+username = "alice"

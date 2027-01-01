@@ -92,7 +92,7 @@ struct ReceivedView: View {
                 if nameTaken {
                     Text("A VPN of that name exists already: choose another name.").font(.caption).foregroundStyle(.orange)
                 }
-                if form.kind == .ipsec || form.kind == .l2tp || (form.kind == .fortiSsl && !form.saml) || (form.kind == .openVpn && form.passwordAuth) {
+                if form.kind == .ipsec || form.kind == .l2tp || form.kind == .anyConnect || (form.kind == .fortiSsl && !form.saml) || (form.kind == .openVpn && form.passwordAuth) {
                     TextField("User Name", text: Binding(
                         get: { received.form.username ?? "" },
                         set: { received.form.username = $0.isEmpty ? nil : $0 }))

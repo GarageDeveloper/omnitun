@@ -9,6 +9,7 @@ use std::path::Path;
 use anyhow::Context;
 use plist::{Dictionary, Value};
 
+mod anyconnect;
 #[cfg(windows)]
 mod forticlient_windows;
 mod macos;
@@ -16,6 +17,7 @@ mod openvpn_connect;
 mod ovpn;
 mod viscosity;
 mod wireguard;
+pub use anyconnect::{anyconnect, anyconnect_dirs};
 #[cfg(windows)]
 pub use forticlient_windows::forticlient_windows;
 pub use macos::{MACOS_NETWORK_PREFERENCES, macos_vpns};

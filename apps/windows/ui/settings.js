@@ -43,8 +43,8 @@ const FR = {
   "Omnitun diagnostic": "Diagnostic Omnitun",
   "Text file": "Fichier texte",
   "Version %@": "Version %@",
-  "A VPN client for FortiGate SSL VPN, IPsec, OpenVPN, L2TP and WireGuard, several at a time.":
-    "Un client VPN pour le VPN SSL FortiGate, IPsec, OpenVPN, L2TP et WireGuard, plusieurs à la fois.",
+  "A VPN client for FortiGate SSL VPN, IPsec, OpenVPN, L2TP, WireGuard and AnyConnect, several at a time.":
+    "Un client VPN pour le VPN SSL FortiGate, IPsec, OpenVPN, L2TP, WireGuard et AnyConnect, plusieurs à la fois.",
   "Source Code on GitHub": "Code source sur GitHub",
   "Licensed under the MIT License or the Apache License 2.0, at your choice.": "Sous licence MIT ou Apache 2.0, au choix.",
   "MIT License": "Licence MIT",
@@ -193,7 +193,7 @@ function about(version) {
       el("img", { src: "icon.png", width: 72, height: 72, alt: "" }),
       el("h2", { style: "margin:8px 0 2px" }, "Omnitun"),
       el("p", { class: "muted" }, tr("Version %@", version)),
-      el("p", {}, tr("A VPN client for FortiGate SSL VPN, IPsec, OpenVPN, L2TP and WireGuard, several at a time.")),
+      el("p", {}, tr("A VPN client for FortiGate SSL VPN, IPsec, OpenVPN, L2TP, WireGuard and AnyConnect, several at a time.")),
       el("p", {}, el("button", { class: "link", onclick: () => invoke("open_link", { which: "source" }) }, tr("Source Code on GitHub"))),
       el("p", { class: "muted" }, "© 2026 GarageDeveloper and the Omnitun contributors"),
       el("p", { class: "muted" }, tr("Licensed under the MIT License or the Apache License 2.0, at your choice.")),

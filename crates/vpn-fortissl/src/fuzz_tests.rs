@@ -5,9 +5,10 @@
 
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
+use vpn_tls::http;
 
 use crate::ppp::{PROTO_IPCP, PROTO_LCP, Ppp};
-use crate::{config, http, tunnel};
+use crate::{config, tunnel};
 
 const ROUNDS: usize = 3000;
 

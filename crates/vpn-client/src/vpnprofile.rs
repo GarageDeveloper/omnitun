@@ -34,6 +34,19 @@ pub fn export(profile: &Profile) -> anyhow::Result<String> {
             p.client_certificate = None;
             p.client_chain_pem = None;
         }
+        ProtocolConfig::AnyConnect(p) => {
+            p.username = None;
+            // The recipient does not have the file: its CA goes inline.
+            if let Some(path) = p.ca_file.take() {
+                p.ca_pem = Some(std::fs::read_to_string(&path).with_context(|| format!("cannot read {path}"))?);
+            }
+            p.client_cert = None;
+            p.client_key = None;
+            p.client_cert_pem = None;
+            p.client_key_pem = None;
+            p.client_certificate = None;
+            p.client_chain_pem = None;
+        }
         ProtocolConfig::Ipsec(p) => {
             p.username = None;
             p.local_id = None;
@@ -85,15 +98,20 @@ pub fn parse(text: &str) -> anyhow::Result<Profile> {
     let file: ProfileFile = toml::from_str(text).context("this is not a valid VPN profile")?;
     let [profile] = <[Profile; 1]>::try_from(file.profiles)
         .map_err(|_| anyhow::anyhow!("the file must hold exactly one profile"))?;
-    if let ProtocolConfig::FortiSsl(p) = &profile.protocol {
-        // A received file must not make the client read local files, nor
-        // install someone else's credentials.
-        if p.has_file_paths() {
-            bail!("the profile refers to local files (ca_file, client_cert, client_key)");
+    // A received file must not make the client read local files, nor install
+    // someone else's credentials.
+    let (files, credentials) = match &profile.protocol {
+        ProtocolConfig::FortiSsl(p) => (p.has_file_paths(), p.client_cert_pem.is_some() || p.client_key_pem.is_some()),
+        ProtocolConfig::AnyConnect(p) => {
+            (p.has_file_paths(), p.client_cert_pem.is_some() || p.client_key_pem.is_some())
         }
-        if p.client_cert_pem.is_some() || p.client_key_pem.is_some() {
-            bail!("the profile carries a client certificate or key");
-        }
+        _ => (false, false),
+    };
+    if files {
+        bail!("the profile refers to local files (ca_file, client_cert, client_key)");
+    }
+    if credentials {
+        bail!("the profile carries a client certificate or key");
     }
     if let ProtocolConfig::OpenVpn(p) = &profile.protocol
         && (p.client_cert_pem.is_some()
@@ -132,6 +150,11 @@ pub fn parse(text: &str) -> anyhow::Result<Profile> {
             p.client_certificate = None;
             p.client_chain_pem = None;
         }
+        ProtocolConfig::AnyConnect(p) => {
+            p.username = None;
+            p.client_certificate = None;
+            p.client_chain_pem = None;
+        }
         ProtocolConfig::WireGuard(_) => {}
     }
     if let Some(field) = profile.protocol.keychain_ca_pem() {
@@ -147,6 +170,7 @@ pub fn parse(text: &str) -> anyhow::Result<Profile> {
 pub fn trust_summary(profile: &Profile) -> Vec<String> {
     let (ca_pem, pins) = match &profile.protocol {
         ProtocolConfig::FortiSsl(p) => (p.ca_pem.as_deref(), p.trusted_cert.as_slice()),
+        ProtocolConfig::AnyConnect(p) => (p.ca_pem.as_deref(), p.trusted_cert.as_slice()),
         ProtocolConfig::Ipsec(p) => (p.ca_pem.as_deref(), p.trusted_cert.as_slice()),
         ProtocolConfig::OpenVpn(p) => (p.ca_pem.as_deref(), p.trusted_cert.as_slice()),
         ProtocolConfig::L2tp(_) | ProtocolConfig::WireGuard(_) => (None, &[][..]),
@@ -211,6 +235,27 @@ mod tests {
             (back.name.as_str(), s.host.as_str(), s.trusted_cert.as_slice()),
             ("paris", "vpn.example.com", std::slice::from_ref(&pin))
         );
+    }
+
+    #[test]
+    fn anyconnect_profiles_are_shared_without_identity() {
+        let p = profile(
+            "name = \"x\"\nprotocol = \"anyconnect\"\nhost = \"vpn.example.com\"\nuser_group = \"staff\"\n\
+             username = \"alice\"\nclient_cert = \"/Users/alice/c.pem\"\nclient_key_pem = \"KEY\"",
+        );
+        let text = export(&p).unwrap();
+        for leaked in ["alice", "KEY", "c.pem"] {
+            assert!(!text.contains(leaked), "{leaked} in\n{text}");
+        }
+        let back = parse(&text).unwrap();
+        let ProtocolConfig::AnyConnect(a) = &back.protocol else { panic!() };
+        assert_eq!((a.host.as_str(), a.user_group.as_deref()), ("vpn.example.com", Some("staff")));
+        for bad in ["ca_file = \"/etc/master.passwd\"", "client_key_pem = \"K\"", "client_cert_pem = \"C\""] {
+            assert!(parse(&format!("{text}{bad}\n")).is_err(), "{bad}");
+        }
+        let named = parse(&format!("{text}username = \"bob\"\nclient_certificate = \"{}\"\n", "ab".repeat(32)));
+        let ProtocolConfig::AnyConnect(a) = named.unwrap().protocol else { panic!() };
+        assert!(a.username.is_none() && a.client_certificate.is_none());
     }
 
     #[test]

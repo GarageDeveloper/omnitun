@@ -51,3 +51,14 @@ excluded_domains = [{ domain = "*.zoom.us", note = "Video calls" }]
 # (macOS), or at 19:30. Warned 5 minutes before; `omnitunctl postpone
 # office` or the notification's button puts it off.
 auto_disconnect = { after = "9:00", idle = "1:00", at = "19:30" }
+
+# Cisco AnyConnect / Secure Client SSL VPN, or ocserv.
+[[profile]]
+name = "campus"
+protocol = "anyconnect"
+host = "vpn.example.com"
+username = "dave"
+# The path of the address: https://vpn.example.com/staff
+user_group = "staff"
+# The one to choose when the gateway lists groups; asked otherwise.
+group = "Staff members"

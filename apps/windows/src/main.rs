@@ -9,6 +9,9 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(test)]
+mod commands;
+mod login;
 mod manage;
 mod settings;
 mod updates;
@@ -76,6 +79,8 @@ struct PromptView {
     kind: PromptKind,
     message: String,
     digits: u8,
+    /// The answers to choose from; any text when empty.
+    choices: Vec<String>,
     push: bool,
     /// For a secret: "key" (a pre-shared key, always kept once accepted),
     /// "choice" (the user may keep it), or "never" (asked each time).
@@ -166,6 +171,9 @@ impl Window {
 #[async_trait]
 impl Interaction for Window {
     async fn ask(&self, prompt: &Prompt) -> anyhow::Result<Option<Zeroizing<String>>> {
+        if let Some(page) = &prompt.login {
+            return login::show(&self.app, &self.profile(), page).await;
+        }
         let id = self.state.next.fetch_add(1, Ordering::Relaxed);
         let view = PromptView {
             id,
@@ -173,6 +181,7 @@ impl Interaction for Window {
             kind: prompt.kind,
             message: vpn_client::printable(&prompt.message),
             digits: prompt.digits,
+            choices: prompt.choices.iter().map(|c| vpn_client::printable(c)).collect(),
             push: prompt.push,
             keep: self.keep(prompt),
         };

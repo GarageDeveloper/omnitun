@@ -2,6 +2,7 @@
 //! settings handed to the platform layer, connection profiles and the
 //! prompt interface used for interactive authentication.
 
+pub mod anyconnect;
 pub mod auto_disconnect;
 pub mod brand;
 
@@ -33,6 +34,7 @@ pub mod settings;
 pub mod user;
 pub mod wireguard;
 
+pub use anyconnect::AnyConnectProfile;
 pub use auto_disconnect::{AutoDisconnect, HourMinute};
 pub use destination::{Destination, DomainPattern};
 pub use engine::{Engine, PacketIo, SessionContext, TunnelStats};
@@ -47,6 +49,6 @@ pub use profile::{
     ProtocolConfig, is_invisible, new_id, valid_id,
 };
 pub use prompt::{Prompt, PromptKind, Prompter, SignAlgorithm, SignRequest};
-pub use settings::{DnsSettings, TunnelSettings, valid_domain};
+pub use settings::{DnsSettings, DomainRules, TunnelSettings, valid_domain};
 pub use user::{User, UserId};
 pub use wireguard::{WIREGUARD_MTU, WIREGUARD_PORT, WireGuardProfile};

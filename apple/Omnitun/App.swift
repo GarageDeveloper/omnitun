@@ -122,6 +122,13 @@ enum Settings {
         set { defaults.set(newValue, forKey: "emptyFolders") }
     }
 
+    /// The browser each VPN's web login takes place in, by profile id;
+    /// without one, a window of the app.
+    static var loginBrowsers: [String: String] {
+        get { defaults.dictionary(forKey: "loginBrowsers") as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: "loginBrowsers") }
+    }
+
     static var welcomed: Bool {
         get { defaults.bool(forKey: "welcomed") }
         set { defaults.set(newValue, forKey: "welcomed") }
@@ -223,12 +230,17 @@ struct GatewayAnnouncement: Codable, Equatable {
     var fullTunnel: Bool
     var routes: [String]
     var dnsDomains: [String]
+    // Absent from what earlier versions kept.
+    var excludedDomains: [String]?
+    var includedDomains: [String]?
     var at: Date
 
     init(_ announced: Announced, at date: Date) {
         fullTunnel = announced.fullTunnel
         routes = announced.routes
         dnsDomains = announced.dnsDomains
+        excludedDomains = announced.excludedDomains
+        includedDomains = announced.includedDomains
         at = date
     }
 }

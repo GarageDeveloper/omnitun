@@ -224,6 +224,7 @@ impl WireGuardEngine {
         let p = &self.profile;
         let full_tunnel = p.full_tunnel();
         Ok(TunnelSettings {
+            domain_rules: Default::default(),
             address: p.addresses.first().context("the profile has no address")?.addr(),
             mtu: p.mtu.unwrap_or(WIREGUARD_MTU),
             routes: if full_tunnel { Vec::new() } else { p.allowed_ips.clone() },
@@ -235,6 +236,7 @@ impl WireGuardEngine {
                 // A full tunnel resolves everything through its servers; a
                 // split one, its search domains.
                 match_domains: if full_tunnel || p.dns_servers.is_empty() { Vec::new() } else { p.dns_search.clone() },
+                all_names: false,
             },
             gateway,
         })

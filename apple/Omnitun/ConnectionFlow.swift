@@ -81,6 +81,15 @@ final class ConnectionFlow: ConnectionDelegate, @unchecked Sendable {
     func prompt(id: UInt64, prompt: Prompt) {
         onMain { flow in
             flow.phase = .asking
+            if let page = prompt.login {
+                let login = WebLogin(id: flow.current, profile: flow.currentName, page: page) { [weak flow] token in
+                    flow?.connection?.answer(id: id, value: token)
+                    flow?.phase = .starting
+                }
+                login.track = { [weak flow] in flow?.track($0) }
+                login.show()
+                return
+            }
             let current = flow.current
             // The Keychain keeps only these, whatever key the engine asks.
             let canRemember = (flow.model?.profile(current)?.savePassword ?? true)

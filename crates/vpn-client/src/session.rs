@@ -213,9 +213,11 @@ async fn connect_one(
     via: Option<String>,
 ) -> anyhow::Result<Option<tokio::task::JoinHandle<()>>> {
     user.notice(Notice::Connecting { id: profile.id.clone(), name: profile.name.clone() });
-    if let vpn_core::ProtocolConfig::FortiSsl(p) = &mut profile.protocol {
-        // The daemon runs as root and never opens user-supplied paths.
-        p.inline_files()?;
+    // The daemon runs as root and never opens user-supplied paths.
+    match &mut profile.protocol {
+        vpn_core::ProtocolConfig::FortiSsl(p) => p.inline_files()?,
+        vpn_core::ProtocolConfig::AnyConnect(p) => p.inline_files()?,
+        _ => {}
     }
     // Set at each connection: whatever a stored profile holds is replaced.
     let keychain = crate::keychain::trusted_authorities();
@@ -307,6 +309,23 @@ async fn handle_question(
                 user.notice(Notice::Warning(format!("{e:#}")));
             }
             socket.answer(id, Some(String::new())).await
+        }
+        // The page is the gateway's: only the profile's server may show one,
+        // and only for an AnyConnect login. The engine, which is not
+        // trusted, could otherwise have any site's cookie as the answer.
+        Event::Prompt { id, prompt } if prompt.login.is_some() || prompt.key == vpn_core::prompt::SSO_TOKEN => {
+            let (host, port) = profile.protocol.endpoint();
+            let expected = prompt.key == vpn_core::prompt::SSO_TOKEN
+                && matches!(profile.protocol, vpn_core::ProtocolConfig::AnyConnect(_));
+            let value = match &prompt.login {
+                Some(page) if expected && page.is_on(host, port) => user.ask(&prompt).await?,
+                page => {
+                    let url = page.as_ref().map(|p| printable(&p.url)).unwrap_or_default();
+                    user.notice(Notice::UrlRefused(url));
+                    None
+                }
+            };
+            socket.answer(id, value.as_ref().map(|v| v.to_string())).await
         }
         Event::Prompt { id, prompt } => {
             let value = answer(profile, &prompt, user).await?;
@@ -459,6 +478,7 @@ async fn sign(
     let expected = match &profile.protocol {
         vpn_core::ProtocolConfig::Ipsec(_) => vpn_core::prompt::is_ike_auth_octets(&data),
         vpn_core::ProtocolConfig::FortiSsl(p) => tls_signature_for(&data, [p.host.as_str()]),
+        vpn_core::ProtocolConfig::AnyConnect(p) => tls_signature_for(&data, [p.host.as_str()]),
         vpn_core::ProtocolConfig::OpenVpn(p) => tls_signature_for(&data, p.remotes.iter().map(|r| r.host.as_str())),
         // No certificate in L2TP and WireGuard profiles.
         vpn_core::ProtocolConfig::L2tp(_) | vpn_core::ProtocolConfig::WireGuard(_) => false,
@@ -623,8 +643,8 @@ mod tests {
 
     #[async_trait]
     impl Interaction for User {
-        async fn ask(&self, _: &Prompt) -> anyhow::Result<Option<Zeroizing<String>>> {
-            Ok(None)
+        async fn ask(&self, prompt: &Prompt) -> anyhow::Result<Option<Zeroizing<String>>> {
+            Ok(prompt.login.is_some().then(|| Zeroizing::new("cookie".to_owned())))
         }
         async fn trust(&self, _: &CertificateInfo) -> anyhow::Result<Trust> {
             Ok(self.trust)
@@ -771,6 +791,48 @@ mod tests {
             assert_eq!(engine.answer().await, (id, answer));
             let vpn_core::ProtocolConfig::FortiSsl(p) = store.find(&profile.id).unwrap().protocol else { panic!() };
             assert_eq!(p.trusted_cert.len(), usize::from(trust == Trust::Pin), "{trust:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Only an AnyConnect login, on the profile's server, shows a page: the
+    /// engine would be given the cookie of any other.
+    #[tokio::test]
+    async fn login_pages_the_engine_may_ask_for() {
+        let dir = std::env::temp_dir().join(format!("vpn-client-pages-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = ProfileStore::open(Some(dir.join("profiles.toml"))).unwrap();
+        let named = |protocol: &str| -> Profile {
+            let server = if protocol == "l2tp" { "gateway" } else { "host" };
+            let text = format!("name = \"x\"\nprotocol = \"{protocol}\"\n{server} = \"vpn.example.com\"");
+            toml::from_str(&text).unwrap()
+        };
+        let (mut socket, mut engine) = sockets();
+        let mut budget = SignBudget::default();
+        for (id, (protocol, key, site, allowed)) in [
+            ("anyconnect", vpn_core::prompt::SSO_TOKEN, "vpn.example.com", true),
+            ("anyconnect", vpn_core::prompt::SSO_TOKEN, "idp.example", false),
+            ("anyconnect", "otp", "idp.example", false),
+            ("anyconnect", "otp", "vpn.example.com", false),
+            ("l2tp", vpn_core::prompt::SSO_TOKEN, "vpn.example.com", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut prompt = Prompt::new(key, PromptKind::Otp, "");
+            prompt.login = Some(vpn_core::prompt::LoginPage {
+                url: format!("https://{site}/login"),
+                end_url: format!("https://{site}/final"),
+                cookie: "session".into(),
+                error_cookie: None,
+            });
+            engine.send(&Event::Prompt { id: id as u64, prompt }).await;
+            let asked = socket.next().await.unwrap().unwrap();
+            let user = User::new(Trust::Reject);
+            handle_question(asked, &mut socket, &named(protocol), None, &store, &user, &mut budget).await.unwrap();
+            let answer = engine.answer().await;
+            assert_eq!(answer, (id as u64, allowed.then(|| "cookie".to_owned())), "{protocol} {key} {site}");
+            assert_eq!(user.notices.lock().unwrap().len(), usize::from(!allowed));
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

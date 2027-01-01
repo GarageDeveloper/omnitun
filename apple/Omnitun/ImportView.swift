@@ -8,7 +8,7 @@ import VPNClientCore
 
 /// Where an import reads the profiles of another VPN client.
 enum ImportSource {
-    case fortiClient, viscosity, openVpnConnect, macOS
+    case fortiClient, viscosity, openVpnConnect, anyConnect, macOS
 
     /// The import window's key.
     var window: String {
@@ -16,6 +16,7 @@ enum ImportSource {
         case .fortiClient: "import"
         case .viscosity: "import-viscosity"
         case .openVpnConnect: "import-openvpn-connect"
+        case .anyConnect: "import-anyconnect"
         case .macOS: "import-macos"
         }
     }
@@ -25,6 +26,7 @@ enum ImportSource {
         case .fortiClient: "FortiClient Profiles Found"
         case .viscosity: "Viscosity Connections Found"
         case .openVpnConnect: "OpenVPN Connect Profiles Found"
+        case .anyConnect: "AnyConnect Servers Found"
         case .macOS: "macOS VPNs Found"
         }
     }
@@ -34,6 +36,7 @@ enum ImportSource {
         case .fortiClient: "No FortiClient profile on this Mac."
         case .viscosity: "No Viscosity connection on this Mac."
         case .openVpnConnect: "No OpenVPN Connect profile on this Mac."
+        case .anyConnect: "No AnyConnect profile on this Mac."
         case .macOS: "No VPN in System Settings that can be imported."
         }
     }
@@ -46,6 +49,8 @@ enum ImportSource {
             "Viscosity's passwords stay in its own Keychain items. A password typed here is saved in the Keychain; otherwise it is asked at the first connection."
         case .openVpnConnect:
             "OpenVPN Connect's passwords stay in its own Keychain items. A password typed here is saved in the Keychain; otherwise it is asked at the first connection."
+        case .anyConnect:
+            "AnyConnect profiles hold no password: it is asked at the first connection."
         case .macOS:
             "The shared secrets and passwords of System Settings stay in the System keychain. Those typed here are saved in your Keychain; the others are asked at the first connection."
         }
@@ -66,6 +71,8 @@ struct ImportView: View {
     /// The first-launch assistant: every source at once, the sources with
     /// nothing hidden, and the other ways to add a VPN.
     var setup = false
+    /// The AnyConnect profile to read instead of those installed.
+    var file: String?
     @State private var found: [Found] = []
     /// By `Found.id`.
     @State private var chosen: Set<String> = []
@@ -209,6 +216,7 @@ struct ImportView: View {
                 case .fortiClient: try model.client.importForticlient(path: nil)
                 case .viscosity: try model.client.importViscosity(path: nil)
                 case .openVpnConnect: try model.client.importOpenvpnConnect(path: nil)
+                case .anyConnect: try model.client.importAnyconnect(path: file)
                 case .macOS: try model.client.importMacos(path: nil)
                 }
                 found += profiles.map { Found(source: source, profile: $0) }
