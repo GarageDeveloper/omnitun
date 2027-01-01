@@ -232,6 +232,12 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let push = |e: String| log.lock().unwrap().push(e);
     while let Some((head, body)) = read_request(&mut s).await {
         check_strap(&head, binding, &script);
+        // As recent ASAs do, to any client that is not called that way.
+        if !head.contains("\r\nUser-Agent: AnyConnect") {
+            let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n").await;
+            let _ = s.flush().await;
+            continue;
+        }
         let start = head.lines().next().unwrap().trim_end_matches(" HTTP/1.1").to_owned();
         if start.starts_with("CONNECT ") {
             assert_eq!(start, "CONNECT /CSCOSSLC/tunnel");
@@ -478,6 +484,19 @@ async fn the_preselected_group_is_kept() {
     let gateway = Gateway::start(vec![form(&format!("{USER}{PASSWORD}{GROUPS}"))], &[]).await;
     let error = refused(&gateway, "group = \"other\"").await;
     assert!(error.to_string().contains("no group \"other\"; it offers: STAFF, ADMINS"), "{error:#}");
+}
+
+#[tokio::test]
+async fn the_profile_can_name_the_client() {
+    let gateway = Gateway::start(vec![], &[]).await;
+    let error = refused(&gateway, "user_agent = \"Open AnyConnect VPN Agent v5.01\"").await;
+    let error = format!("{error:#}");
+    assert!(error.contains("404 Not Found. Maybe the gateway does not accept the client name \"Open Any"), "{error}");
+    let gateway = Gateway::start(vec![], &[]).await;
+    let error = refused(&gateway, "user_agent = \"Other\"\nuser_group = \"staff\"").await.to_string();
+    assert!(error.contains("the group in the address (\"staff\"), or does not accept"), "{error}");
+    let gateway = Gateway::start(vec![form(&format!("{USER}{PASSWORD}")), success()], &[Tunnel::Echo]).await;
+    connect(&gateway, "user_agent = \"AnyConnect\"", &answers(ALICE)).await.unwrap();
 }
 
 #[tokio::test]

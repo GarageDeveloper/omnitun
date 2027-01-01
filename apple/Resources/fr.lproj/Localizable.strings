@@ -537,4 +537,6 @@
 "The group to choose when the gateway offers several." = "Le groupe à choisir quand la passerelle en propose plusieurs.";
 "Group in the Address" = "Groupe dans l'adresse";
 "What follows the server's name in the address given by your IT department: “staff” in vpn.example.com/staff." = "Ce qui suit le nom du serveur dans l'adresse donnée par votre service informatique : « staff » dans vpn.example.com/staff.";
+"Client Name (User-Agent)" = "Nom du client (User-Agent)";
+"Change it only if the gateway refuses the connection, for instance with a 404 error." = "À changer seulement si la passerelle refuse la connexion, par exemple avec une erreur 404.";
 "No AnyConnect profile on this Mac." = "Aucun profil AnyConnect sur ce Mac.";

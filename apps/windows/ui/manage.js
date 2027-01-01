@@ -1435,6 +1435,10 @@ function generalTab() {
           as: "opt", placeholder: tr("Optional"),
           title: tr("What follows the server's name in the address given by your IT department: “staff” in vpn.example.com/staff."),
         })),
+        field(tr("Client Name (User-Agent)"), input(f, "user_agent", "user_agent", {
+          as: "opt", placeholder: "AnyConnect-compatible Omnitun",
+        })),
+        caption(tr("Change it only if the gateway refuses the connection, for instance with a 404 error.")),
         fingerprints())));
       parts.push(clientCertificateSection(f.has_client_certificate));
       break;
@@ -2046,6 +2050,8 @@ FR["The server chooses how you log in. If it uses a web page (SAML), these field
 FR["Experimental: tested with Meraki MX and ocserv gateways, not with others yet."] = "Expérimental : testé avec des passerelles Meraki MX et ocserv, pas encore avec d’autres.";
 FR["The group to choose when the gateway offers several."] = "Le groupe à choisir quand la passerelle en propose plusieurs.";
 FR["Group in the Address"] = "Groupe dans l'adresse";
+FR["Client Name (User-Agent)"] = "Nom du client (User-Agent)";
+FR["Change it only if the gateway refuses the connection, for instance with a 404 error."] = "À changer seulement si la passerelle refuse la connexion, par exemple avec une erreur 404.";
 FR["What follows the server's name in the address given by your IT department: “staff” in vpn.example.com/staff."] = "Ce qui suit le nom du serveur dans l'adresse donnée par votre service informatique : « staff » dans vpn.example.com/staff.";
 FR["No AnyConnect profile on this computer."] = "Aucun profil AnyConnect sur cet ordinateur.";
 FR["AnyConnect profile"] = "Profil AnyConnect";

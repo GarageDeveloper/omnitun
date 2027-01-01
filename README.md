@@ -394,7 +394,9 @@ Each has a README.
   servers, no gateway older than the XML login forms. A gateway that binds
   sessions to a key (STRAP, as Meraki MX do) needs TLS 1.3. Tested against
   ocserv and a Meraki MX, not against an ASA. A backup server
-  of a profile is not tried.
+  of a profile is not tried. Some gateways only answer clients with
+  a name they know: "Client Name" in the VPN's advanced options, or
+  `user_agent` in `profiles.toml`, changes ours.
 - L2TP: the group PSK authenticates the server, and only MS-CHAPv2 proves
   that it knows the password. PAP (off unless the profile asks for it, as
   Meraki needs) sends the password in clear inside IPsec; once a server

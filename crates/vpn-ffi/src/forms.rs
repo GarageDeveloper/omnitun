@@ -124,6 +124,8 @@ pub struct ProfileForm {
     pub gateway_domains: bool,
     /// The group to choose when the gateway lists some; asked when empty.
     pub group: Option<String>,
+    /// The name sent to the gateway instead of ours (User-Agent).
+    pub user_agent: Option<String>,
     // IPsec (also the IPsec side of L2TP: identities, proposals,
     // lifetimes, DPD, legacy algorithms)
     pub ike_version: u8,
@@ -316,6 +318,7 @@ impl ProfileForm {
                 p.gateway_domains = self.gateway_domains;
                 p.user_group = text(&self.user_group).map(|g| g.trim_matches('/').to_owned()).filter(|g| !g.is_empty());
                 p.group = text(&self.group);
+                p.user_agent = text(&self.user_agent);
                 p.trusted_cert = fingerprints(&self.trusted_certificates)?;
                 p.client_certificate = text(&self.client_certificate);
                 if p.client_certificate.is_some() {
@@ -903,6 +906,7 @@ impl From<&Profile> for ProfileForm {
             trusted_certificates: Vec::new(),
             has_client_certificate: false,
             user_group: None,
+            user_agent: None,
             gateway_domains: false,
             group: None,
             ike_version: defaults.ike_version,
@@ -1094,6 +1098,7 @@ impl From<&Profile> for ProfileForm {
                 form.port = p.port;
                 form.username = p.username.clone();
                 form.user_group = p.user_group.clone();
+                form.user_agent = p.user_agent.clone();
                 form.gateway_domains = p.gateway_domains;
                 form.group = p.group.clone();
                 form.trusted_certificates = p.trusted_cert.clone();
@@ -1157,7 +1162,7 @@ mod tests {
         let ProtocolConfig::AnyConnect(p) = &mut saved.protocol else { panic!() };
         assert_eq!((p.host.as_str(), p.user_group.as_deref()), ("vpn.example.com", Some("staff")));
         assert!(p.gateway_domains);
-        // Not in the editor: kept.
+        assert_eq!(p.user_agent, None);
         p.user_agent = Some("AnyConnect".into());
         let mut form = ProfileForm::from(&saved);
         assert_eq!(form.group.as_deref(), Some("Staff members"));
@@ -1165,6 +1170,10 @@ mod tests {
         let again = form.to_profile(Some(&saved)).unwrap();
         let ProtocolConfig::AnyConnect(p) = &again.protocol else { panic!() };
         assert_eq!((p.group.as_deref(), p.user_agent.as_deref()), (None, Some("AnyConnect")));
+        form.user_agent = Some(" ".into());
+        let again = form.to_profile(Some(&saved)).unwrap();
+        let ProtocolConfig::AnyConnect(p) = &again.protocol else { panic!() };
+        assert_eq!(p.user_agent, None, "ours again");
     }
 
     #[test]
