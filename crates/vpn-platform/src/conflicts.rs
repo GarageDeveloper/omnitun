@@ -285,7 +285,7 @@ mod tests {
         overlap.allow_overlap = true;
         reg.insert("overlap", overlap);
         assert!(reg.claim_dynamic("overlap", ip("10.9.9.9")).is_ok());
-        let mut stranger = claims(&["192.168.70.0/24"], false, &[]);
+        let mut stranger = claims(&["192.168.61.0/24"], false, &[]);
         (stranger.owner, stranger.allow_overlap) = (User::uid(502), true);
         reg.insert("stranger", stranger);
         assert!(reg.claim_dynamic("stranger", ip("10.9.9.10")).is_err(), "not another user's");
@@ -388,7 +388,7 @@ mod tests {
     fn chained_sessions_may_overlap() {
         let mut r = Registry::default();
         r.insert("acme-eu", claims(&[], true, &[]));
-        let mut common = claims(&["10.42.0.0/16"], false, &[]);
+        let mut common = claims(&["10.20.0.0/16"], false, &[]);
         common.gateway = Some("198.51.100.1".parse().unwrap());
         assert!(r.check("common", &common).is_err(), "not chained: refused");
         common.related = vec!["acme-us".into(), "acme-eu".into()];
