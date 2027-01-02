@@ -133,6 +133,16 @@ impl Login<'_> {
         if status == 401 || status == 403 {
             return Err(self.refused(&response.reason));
         }
+        if status == 404 && self.sent == Sent::Nothing {
+            let group = self.profile.user_group.as_deref();
+            let group =
+                group.map(|g| format!("does not know the group in the address (\"{g}\"), or ")).unwrap_or_default();
+            bail!(
+                "login failed: HTTP 404 Not Found. Maybe the gateway {group}does not accept the client name \"{}\"; \
+                 it can be changed in the VPN's advanced options",
+                crate::client_name(self.profile)
+            );
+        }
         if status != 200 {
             bail!("login failed: HTTP {status} {}", clean(&response.reason));
         }

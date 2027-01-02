@@ -23,9 +23,13 @@ use vpn_tls::{Endpoint, GatewaySettings};
 use crate::strap::Strap;
 use crate::tunnel::{Session, Tunnel};
 
-/// The prefix servers know clients of this protocol by, and the version
-/// they expect with it: ocserv answers in another format below 4.
-const USER_AGENT: &str = concat!("Open AnyConnect VPN Agent v5.01 (Omnitun ", env!("CARGO_PKG_VERSION"), ")");
+/// Recent Cisco gateways answer "404 Not Found" to clients whose name does
+/// not start with "AnyConnect"; ocserv takes it for Cisco's client.
+const USER_AGENT: &str = concat!("AnyConnect-compatible Omnitun ", env!("CARGO_PKG_VERSION"));
+
+fn client_name(profile: &AnyConnectProfile) -> &str {
+    profile.user_agent.as_deref().unwrap_or(USER_AGENT)
+}
 
 pub struct AnyConnectEngine {
     profile: AnyConnectProfile,
@@ -98,7 +102,7 @@ impl Engine for AnyConnectEngine {
         let profile = &self.profile;
         let addr = vpn_tls::resolve(&profile.host, profile.port).await?;
         let (endpoint, stream, _) = Endpoint::verified(&tls_settings(profile)?, addr, ctx).await?;
-        let user_agent = profile.user_agent.as_deref().unwrap_or(USER_AGENT);
+        let user_agent = client_name(profile);
         // One connection for all as long as the gateway keeps it: each
         // takes a signature with the client certificate.
         let mut client = Client::new(endpoint, &profile.host, profile.port, user_agent);

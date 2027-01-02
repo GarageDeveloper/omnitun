@@ -1026,7 +1026,7 @@ private struct GeneralTab: View {
                 }
                 if form.kind == .anyConnect {
                     TextField("Port", text: port($form.port), prompt: Text(verbatim: "443"))
-                    Text("Experimental: tested with Meraki MX and ocserv gateways, not with others yet.")
+                    Text("Experimental: tested with Cisco ASA, Meraki MX and ocserv gateways, not with others yet.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -1155,6 +1155,10 @@ private struct AnyConnectSections: View {
             DisclosureGroup("Advanced Options", isExpanded: $advanced) {
                 TextField("Group in the Address", text: optional($form.userGroup), prompt: Text("Optional"))
                     .help("What follows the server's name in the address given by your IT department: “staff” in vpn.example.com/staff.")
+                TextField("Client Name (User-Agent)", text: optional($form.userAgent),
+                          prompt: Text(verbatim: "AnyConnect-compatible \(brand.product)"))
+                Text("Change it only if the gateway refuses the connection, for instance with a 404 error.")
+                    .font(.caption).foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Trusted certificate fingerprints (SHA-256, one per line)")
                     TextEditor(text: lines($form.trustedCertificates))

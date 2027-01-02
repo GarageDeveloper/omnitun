@@ -70,9 +70,8 @@ macOS 14 or later.
 ### Download (Windows)
 
 Windows 11 and later, x64 and ARM64: `Omnitun-<version>-x64.msi` and
-`Omnitun-<version>-arm64.msi` on the same Releases page. The Windows
-versions are pre-releases for now:
-**[download 0.5.3](https://github.com/GarageDeveloper/omnitun/releases/tag/v0.5.3)**.
+`Omnitun-<version>-arm64.msi` on the same Releases page:
+**[download the latest release](https://github.com/GarageDeveloper/omnitun/releases/latest)**.
 The installer is not signed yet, so SmartScreen warns before running it
 ("More info", then "Run anyway").
 
@@ -393,8 +392,10 @@ Each has a README.
   AES-GCM only (TLS otherwise), no host scan (posture), no IPsec (IKEv2)
   servers, no gateway older than the XML login forms. A gateway that binds
   sessions to a key (STRAP, as Meraki MX do) needs TLS 1.3. Tested against
-  ocserv and a Meraki MX, not against an ASA. A backup server
-  of a profile is not tried.
+  ocserv, a Meraki MX and a Cisco ASA. A backup server
+  of a profile is not tried. Some gateways only answer clients with
+  a name they know: "Client Name" in the VPN's advanced options, or
+  `user_agent` in `profiles.toml`, changes ours.
 - L2TP: the group PSK authenticates the server, and only MS-CHAPv2 proves
   that it knows the password. PAP (off unless the profile asks for it, as
   Meraki needs) sends the password in clear inside IPsec; once a server

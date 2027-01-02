@@ -119,7 +119,7 @@ impl AnyConnectProfile {
             agent.is_none_or(|a| {
                 !a.is_empty() && a.len() <= MAX_TEXT && a.bytes().all(|b| (b' '..=b'~').contains(&b))
             }),
-            "user_agent must be one line of at most {MAX_TEXT} ASCII characters"
+            "the client name (user_agent) must be one line of at most {MAX_TEXT} ASCII characters"
         );
         crate::profile::check_pins(&self.trusted_cert)?;
         if let Some(certificate) = &self.client_certificate {
