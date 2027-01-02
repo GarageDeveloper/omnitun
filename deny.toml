@@ -1,3 +1,11 @@
+# cargo deny check advisories: no known vulnerability, and no version its
+# author withdrew.
+[advisories]
+yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2023-0071", reason = "rsa: no fixed version; only the IPsec tests use it, never what we ship" },
+]
+
 # cargo deny check licenses: every dependency must be under one of these.
 [licenses]
 allow = [

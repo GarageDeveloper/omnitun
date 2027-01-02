@@ -342,7 +342,7 @@ Windows app's with `--manifest-path apps/windows/Cargo.toml`):
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo deny check licenses
+cargo deny check licenses advisories
 ```
 
 `cargo test -p vpn-ipsec` tests one crate, `cargo test -p vpn-ipsec eap`
