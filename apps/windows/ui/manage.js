@@ -1351,7 +1351,7 @@ function generalTab() {
     }, "📁") : null]),
     f.kind !== "OpenVpn" ? field(f.kind === "Ipsec" ? tr("Remote Gateway") : tr("Server"), input(f, "host", "host", { placeholder: "vpn.example.com" })) : null,
     f.kind === "AnyConnect" ? field(tr("Port"), input(f, "port", "port", { as: "port", placeholder: "443", cls: "narrow" }),
-      caption(tr("Experimental: tested with Meraki MX and ocserv gateways, not with others yet."))) : null)];
+      caption(tr("Experimental: tested with Cisco ASA, Meraki MX and ocserv gateways, not with others yet."))) : null)];
 
   switch (f.kind) {
     case "FortiSsl":
@@ -2047,7 +2047,7 @@ FR["AnyConnect Servers Found"] = "Serveurs AnyConnect trouvés";
 FR["AnyConnect profiles hold no password: it is asked at the first connection."] = "Les profils AnyConnect ne contiennent pas de mot de passe : il est demandé à la première connexion.";
 FR["Group"] = "Groupe";
 FR["The server chooses how you log in. If it uses a web page (SAML), these fields are not used."] = "Le serveur choisit la méthode de connexion. S’il utilise une page web (SAML), ces champs ne servent pas.";
-FR["Experimental: tested with Meraki MX and ocserv gateways, not with others yet."] = "Expérimental : testé avec des passerelles Meraki MX et ocserv, pas encore avec d’autres.";
+FR["Experimental: tested with Cisco ASA, Meraki MX and ocserv gateways, not with others yet."] = "Expérimental : testé avec des passerelles Cisco ASA, Meraki MX et ocserv, pas encore avec d’autres.";
 FR["The group to choose when the gateway offers several."] = "Le groupe à choisir quand la passerelle en propose plusieurs.";
 FR["Group in the Address"] = "Groupe dans l'adresse";
 FR["Client Name (User-Agent)"] = "Nom du client (User-Agent)";

@@ -1026,7 +1026,7 @@ private struct GeneralTab: View {
                 }
                 if form.kind == .anyConnect {
                     TextField("Port", text: port($form.port), prompt: Text(verbatim: "443"))
-                    Text("Experimental: tested with Meraki MX and ocserv gateways, not with others yet.")
+                    Text("Experimental: tested with Cisco ASA, Meraki MX and ocserv gateways, not with others yet.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

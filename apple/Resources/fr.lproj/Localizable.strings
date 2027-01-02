@@ -526,7 +526,7 @@
 "%@ disconnects as planned" = "%@ se déconnectera comme prévu";
 
 "AnyConnect (Cisco, ocserv), experimental" = "AnyConnect (Cisco, ocserv), expérimental";
-"Experimental: tested with Meraki MX and ocserv gateways, not with others yet." = "Expérimental : testé avec des passerelles Meraki MX et ocserv, pas encore avec d’autres.";
+"Experimental: tested with Cisco ASA, Meraki MX and ocserv gateways, not with others yet." = "Expérimental : testé avec des passerelles Cisco ASA, Meraki MX et ocserv, pas encore avec d’autres.";
 "AnyConnect Profile (.xml)…" = "Profil AnyConnect (.xml)…";
 "From AnyConnect…" = "Depuis AnyConnect…";
 "Import from AnyConnect" = "Importer depuis AnyConnect";
